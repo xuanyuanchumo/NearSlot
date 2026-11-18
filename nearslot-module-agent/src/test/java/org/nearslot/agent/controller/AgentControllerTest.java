@@ -42,52 +42,119 @@ class AgentControllerTest {
     @AfterEach
     void tearDown() { UserHolder.clear(); }
 
+    /** BL-AI-02：对话在 sseExecutor 异步线程执行，测试需等待其落地（上限 2s）。 */
+    private static void awaitAsync(Runnable assertion) {
+        long deadline = System.currentTimeMillis() + 2000;
+        AssertionError last = null;
+        while (System.currentTimeMillis() < deadline) {
+            try {
+                assertion.run();
+                return;
+            } catch (AssertionError e) {
+                last = e;
+                try { Thread.sleep(50); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+            }
+        }
+        throw last != null ? last : new AssertionError("异步对话未在 2s 内完成");
+    }
+
+    /** 调用 StreamingResponseBody 并返回完整帧文本（BL-AI-02：写即到达，无需 await）。 */
+    private String runChat(Map<String, String> body) throws Exception {
+        var bodyWriter = controller.chat(body);
+        assertNotNull(bodyWriter);
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        bodyWriter.writeTo(out);
+        return out.toString(java.nio.charset.StandardCharsets.UTF_8);
+    }
+
     @Test
     @DisplayName("BLOCK 指令 -> 只发 meta + error，不调 planner")
     void blockDecision() throws Exception {
         when(guard.decide("删除所有")).thenReturn(CommandGuard.Decision.BLOCK);
         when(guard.blockReason()).thenReturn("不允许");
 
-        SseEmitter em = controller.chat(Map.of("message", "删除所有"));
-        assertNotNull(em);
+        String frames = runChat(Map.of("message", "删除所有"));
+        assertTrue(frames.contains("event: meta"), "首事件必须是 meta");
+        assertTrue(frames.contains("event: error"), "BLOCK 后必须有 error 事件");
         verify(planner, never()).plan(anyString());
         verifyNoInteractions(tokenService);
     }
 
     @Test
     @DisplayName("CONFIRM 指令 -> 签发令牌，不调 planner")
-    void confirmDecision() {
+    void confirmDecision() throws Exception {
         when(guard.decide("取消预约")).thenReturn(CommandGuard.Decision.CONFIRM);
         when(tokenService.issue(eq(1001L), anyString())).thenReturn("tok");
 
-        SseEmitter em = controller.chat(Map.of("message", "取消预约"));
-        assertNotNull(em);
-        verify(tokenService).issue(eq(1001L), anyString());
+        String frames = runChat(Map.of("message", "取消预约"));
+        assertTrue(frames.contains("event: confirm"), "CONFIRM 后必须有 confirm 事件");
+        assertTrue(frames.contains("confirmId"), "confirm 事件带 confirmId 字段");
         verify(planner, never()).plan(anyString());
     }
 
     @Test
     @DisplayName("ALLOW 指令 -> 生成计划并执行每一步")
-    void allowDecisionExecutesPlan() {
+    void allowDecisionExecutesPlan() throws Exception {
         when(guard.decide(anyString())).thenReturn(CommandGuard.Decision.ALLOW);
         var step = new TwoPhasePlanner.PlanStep(1, "queryMyAppointments", "查询");
         when(planner.plan(anyString())).thenReturn(new TwoPhasePlanner.Plan(List.of(step)));
         when(planner.execute(any(), eq(1001L), anyString())).thenReturn("您暂无预约");
 
-        SseEmitter em = controller.chat(Map.of("message", "查订单"));
-        assertNotNull(em);
+        String frames = runChat(Map.of("message", "查订单"));
         verify(planner).execute(eq(step), eq(1001L), eq("查订单"));
+        assertTrue(frames.contains("event: plan"));
+        assertTrue(frames.contains("event: progress"));
     }
 
     @Test
     @DisplayName("空计划 -> 正常结束，不执行任何步")
-    void emptyPlan() {
+    void emptyPlan() throws Exception {
         when(guard.decide(anyString())).thenReturn(CommandGuard.Decision.ALLOW);
         when(planner.plan(anyString())).thenReturn(new TwoPhasePlanner.Plan(List.of()));
 
-        SseEmitter em = controller.chat(Map.of("message", "嗯"));
-        assertNotNull(em);
+        String frames = runChat(Map.of("message", "嗯"));
         verify(planner, never()).execute(any(), anyLong(), anyString());
+        assertFalse(frames.contains("event: progress"));
+    }
+
+    /**
+     * BL-AI-02 回归：SSE 帧必须含 event: / id: 行，data 顶层必须带 type 字段。
+     * 此前 emitter.send(SseEvent) 把 record 序列化成裸 data JSON，前端按 SSE
+     * 标准分发时全部丢弃（「前端收不到任何事件」）。这里用可捕获的 emitter
+     * 断言三要素齐全，防契约回退。
+     */
+    /**
+     * BL-AI-02 回归：SSE 帧必须含 id:/event:/data: 三行，data 顶层必须带 type。
+     * 此前 emitter.send(SseEvent) 把 record 序列化成裸 data JSON，帧里没有
+     * event:/id: 行，前端按 SSE 标准分发时全部丢弃（「前端收不到任何事件」）。
+     * 现在直接捕获真实输出帧断言三要素，防契约回退。
+     */
+    @Test
+    @DisplayName("BL-AI-02：真实帧含 id:/event:/data: 三行 + data 顶层 type")
+    void framesCarryEventNameIdAndTopLevelType() throws Exception {
+        when(guard.decide(anyString())).thenReturn(CommandGuard.Decision.ALLOW);
+        var step = new TwoPhasePlanner.PlanStep(1, "queryMyAppointments", "查询");
+        when(planner.plan(anyString())).thenReturn(new TwoPhasePlanner.Plan(List.of(step)));
+        when(planner.execute(any(), eq(1001L), anyString())).thenReturn("您暂无预约");
+
+        String frames = runChat(Map.of("message", "查订单"));
+        // 每一帧都是 id:/event:/data: 三行结构
+        assertTrue(frames.matches("(?s)(^|\\n)id: \\d+\\nevent: \\w+\\ndata: \\{.*\\}\\n\\n.*"),
+            "帧结构必须是 id:/event:/data:\n\n，实际：" + frames);
+        for (String frame : frames.split("\\n\\n")) {
+            if (frame.isBlank()) continue;
+            assertTrue(frame.startsWith("id: "), "帧必须以 id: 开头：" + frame);
+            assertTrue(frame.contains("event: "), "帧必须含 event: 行：" + frame);
+            String dataLine = java.util.Arrays.stream(frame.split("\\n"))
+                .filter(l -> l.startsWith("data: ")).findFirst().orElse("");
+            var payload = new com.fasterxml.jackson.databind.ObjectMapper()
+                .readValue(dataLine.substring(6), java.util.Map.class);
+            assertEquals(frame.split("\\n")[1].substring(7), payload.get("type"),
+                "data.type 必须与 event 名一致");
+        }
+        assertTrue(frames.contains("\"conversationId\""), "meta.data 带 conversationId");
+        assertTrue(frames.contains("\"round\":1"), "plan.data 带 round");
+        assertTrue(frames.contains("\"step\""), "progress.data 带 step 对象");
     }
 
     @Test

@@ -163,6 +163,7 @@ function normalizeEvent(frame: RawSseFrame): AgentEvent | null {
         tasks: Array.isArray(record.tasks) ? (record.tasks as never[]) : [],
       };
     case "progress":
+      // 后端契约：{type, step:{taskId,toolName,status}, message}（BL-AI-02 对齐）
       return {
         type: "progress",
         stage: record.stage as never,
@@ -170,15 +171,19 @@ function normalizeEvent(frame: RawSseFrame): AgentEvent | null {
         message: typeof record.message === "string" ? record.message : undefined,
       };
     case "error":
+      // 后端契约：{type, code, message, retryable}（BL-AI-02 对齐）
       return {
         type: "error",
         code: (record.code as number | string) ?? "SSE_ERROR",
         error: String(record.error ?? record.message ?? "AI 助手执行失败"),
+        retryable: record.retryable === true,
       };
     case "confirm":
+      // 后端契约：{type, confirmId, tool, reason, ttlSeconds}（BL-AI-02 对齐；
+      // 旧字段 confirmToken 保留兼容）
       return {
         type: "confirm",
-        confirmId: String(record.confirmId ?? ""),
+        confirmId: String(record.confirmId ?? record.confirmToken ?? ""),
         tool: String(record.tool ?? ""),
         reason: typeof record.reason === "string" ? record.reason : undefined,
         arguments: (record.arguments as Record<string, unknown>) ?? {},

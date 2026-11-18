@@ -136,7 +136,8 @@ function startStream(payload: Record<string, unknown>, resumeConversationId = ""
   void scrollToBottom();
 
   void current.send({
-    url: "/agent/conversations/chat",
+    // BL-AI-02 契约对齐：后端唯一端点 /api/v1/agent/chat（VITE_API_BASE_URL=/api 代理承接）
+    url: "/agent/chat",
     body: payload,
     conversationId: resumeConversationId,
     handlers: {
@@ -207,8 +208,8 @@ async function handleConfirm(approved: boolean): Promise<void> {
     });
     confirmEvent.value = null;
     ElMessage.success(approved ? "已确认，继续执行" : "已拒绝该操作");
-    // confirm 会结束当前 SSE，续流需要重新建立会话
-    startStream({ approved }, targetConversation);
+    // BL-AI-02：confirm 端点已直接执行决策；续流会话按后端 meta 返回的 conversationId 重建
+    startStream({ message: "继续", approved }, targetConversation);
   } catch {
     // 错误提示已在拦截器统一出口处理
   } finally {

@@ -10,17 +10,13 @@ export interface ConfirmDecisionPayload {
 }
 
 /**
- * 审批决策：confirm 事件暂停后调用，随后需重新建立 SSE 续流。
+ * 审批决策（BL-AI-02 契约对齐）：后端端点为 POST /api/v1/agent/confirm，
+ * body 携带 confirmId + approved；approved=false 时后端按拒绝处理（令牌作废）。
  */
 export function submitConfirmDecision(payload: ConfirmDecisionPayload): Promise<void> {
-  return http.post<void>(`/agent/conversations/${payload.conversationId}/confirm`, {
+  return http.post<void>(`/agent/confirm`, {
     confirmId: payload.confirmId,
     approved: payload.approved,
     reason: payload.reason,
   });
-}
-
-/** 结束会话（可选清理） */
-export function closeConversation(conversationId: string): Promise<void> {
-  return http.delete<void>(`/agent/conversations/${conversationId}`);
 }
