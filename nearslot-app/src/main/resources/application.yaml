@@ -160,6 +160,11 @@ nearslot:
     allowed-extensions: jpg,jpeg,png,webp,gif
     # 校验文件头魔数，防"改扩展名上传脚本"
     verify-magic-number: true
+  payment:
+    # 支付回调网关签名（BL-PAY-01）：密钥必须 .env 注入；为空则回调端点整体禁用（fail-closed）
+    signing-key: ${NEARSLOT_PAY_SIGNING_KEY:}
+    # 回调时间戳容差（秒）：超出视为重放拒绝
+    callback-ttl-seconds: 300
   framework:
     # 延迟队列：重投次数与退避基数（base, base*2, base*4）
     delay-max-redeliver: 3
