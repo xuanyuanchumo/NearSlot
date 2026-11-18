@@ -41,7 +41,10 @@ class ReviewServiceTest {
         orderQuery = mock(CompletedOrderQuery.class);
         ratingUpdater = mock(TechnicianRatingUpdater.class);
         props = new ReviewProperties();
-        service = new ReviewService(reviewMapper, orderQuery, ratingUpdater, props);
+        // BL-OPS-02：通知服务用真实实例 + mocked mapper（notify 旁路 fail-open）
+        var notificationMapper = mock(org.nearslot.content.mapper.UserNotificationMapper.class);
+        var notifyService = new org.nearslot.content.service.NotifyService(notificationMapper);
+        service = new ReviewService(reviewMapper, orderQuery, ratingUpdater, props, notifyService);
     }
 
     private CompletedOrderQuery.ReviewableOrder order(LocalDateTime finishedAt) {

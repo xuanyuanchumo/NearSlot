@@ -43,6 +43,8 @@ public class ReviewService {
     private final CompletedOrderQuery completedOrderQuery;
     private final TechnicianRatingUpdater ratingUpdater;
     private final ReviewProperties props;
+    /** 站内通知（BL-OPS-02）：商家回复后通知评价人（BL-REVIEW-04）。 */
+    private final NotifyService notifyService;
 
     /** 提交评价。 */
     @Transactional(rollbackFor = Exception.class)
@@ -113,6 +115,10 @@ public class ReviewService {
                 .eq("id", reviewId)
                 .set("merchant_reply", reply)
                 .set("reply_at", LocalDateTime.now()));
+        // BL-REVIEW-04：商家回复后通知评价人（NotifyService 内部旁路，不拖垮主事务）
+        notifyService.notify(r.getUserId(), "reply", "商家回复了你的评价",
+            reply, reviewId);
+        log.info("商家回复已通知评价人 reviewId={} reviewer={}", reviewId, r.getUserId());
     }
 
     /** 撤回自己的评价（同时回滚评分聚合）。 */
