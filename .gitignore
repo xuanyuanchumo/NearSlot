@@ -62,3 +62,6 @@ __pycache__/
 # 必须锚定根目录：未锚定的 docs/ 曾连带命中 scripts/docs/（BL-REPO-01 同型事故，
 # 会让 CI 需要的 adr-ids.txt 镜像静默无法入库）
 /docs/
+
+# --- 运行时上传产物（本地落盘目录不入库；ADR-031 本地存储）---
+data/uploads/
