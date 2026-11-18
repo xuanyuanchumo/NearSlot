@@ -46,6 +46,8 @@ public class BlogService {
     private final StringRedisTemplate redis;
     /** 内容域策略（大 V 阈值、缓存 TTL 等）外置到 `nearslot.content.*`。 */
     private final org.nearslot.content.config.ContentProperties props;
+    /** 多级缓存（BL-CONTENT-02）：点赞态 L1(Caffeine)+L2(Redis)，消除热点 key 读放大。 */
+    private final org.nearslot.framework.cache.CacheManager cacheManager;
 
     /**
      * 发布笔记（履约驱动）。
@@ -137,6 +139,8 @@ public class BlogService {
             new com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<UserSocialStat>()
                 .eq("user_id", blog.getUserId())
                 .setSql("liked_received = liked_received + 1"));
+        // BL-CONTENT-02：点赞态变化必须失效 L1+L2，否则缓存窗口内读到旧态
+        cacheManager.invalidate(likeCacheKey(userId, blogId));
         return true;
     }
 
@@ -147,6 +151,8 @@ public class BlogService {
         if (blog == null) throw new BaseException(BaseCode.NOT_FOUND, "笔记不存在");
         Long removed = redis.opsForSet().remove(LIKE_KEY + blogId, String.valueOf(userId));
         if (removed == null || removed == 0) return false;
+        // BL-CONTENT-02：取消点赞同样失效点赞态缓存
+        cacheManager.invalidate(likeCacheKey(userId, blogId));
         // 用 GREATEST 防负数（并发取消可能重复减）
         blogMapper.update(null,
             new com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<Blog>()
@@ -159,11 +165,27 @@ public class BlogService {
         return true;
     }
 
-    /** 是否已点赞（读 Redis Set，不查 DB）。 */
+    /** 点赞态缓存 key（BL-CONTENT-02）：L1/L2 均走该 key，点赞/取消时失效。 */
+    private String likeCacheKey(Long userId, Long blogId) {
+        return RedisConstants.PREFIX + "blog:like:cached:" + userId + ":" + blogId;
+    }
+
+    /**
+     * 是否已点赞（BL-CONTENT-02）：经多级缓存读——
+     * L1 Caffeine 命中零网络；L2 Redis 命中免 SISMEMBER；loader 才回源 Set。
+     * TTL 取 `nearslot.content.relation-cache-hours`（CacheManager 内部再叠雪崩抖动）。
+     * 热点笔记列表页此前每行一次 SISMEMBER，20 条 = 20 次 Redis 往返，读放大由此消除。
+     */
     public boolean isLiked(Long userId, Long blogId) {
         if (userId == null) return false;
-        return Boolean.TRUE.equals(
-            redis.opsForSet().isMember(LIKE_KEY + blogId, String.valueOf(userId)));
+        Boolean cached = cacheManager.get(likeCacheKey(userId, blogId), Boolean.class,
+            k -> {
+                boolean v = Boolean.TRUE.equals(
+                    redis.opsForSet().isMember(LIKE_KEY + blogId, String.valueOf(userId)));
+                return v;
+            },
+            props.getRelationCacheHours() * 3600L);
+        return Boolean.TRUE.equals(cached);
     }
 
     /** 笔记详情（含点赞态）。 */

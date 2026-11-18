@@ -35,6 +35,7 @@ class BlogServiceTest {
     private CompletedOrderQuery completedOrderQuery;
     private StringRedisTemplate redis;
     private SetOperations<String, String> setOps;
+    private org.nearslot.framework.cache.CacheManager cacheManager;
     private BlogService service;
 
     @BeforeEach
@@ -47,8 +48,13 @@ class BlogServiceTest {
         redis = mock(StringRedisTemplate.class);
         setOps = mock(SetOperations.class);
         when(redis.opsForSet()).thenReturn(setOps);
+        // BL-CONTENT-02：isLiked 走多级缓存，测试里 mock CacheManager 直通 loader
+        cacheManager = mock(org.nearslot.framework.cache.CacheManager.class);
+        when(cacheManager.get(anyString(), eq(Boolean.class), any(), anyLong()))
+            .thenAnswer(inv -> ((java.util.function.Function<String, Boolean>) inv.getArgument(2))
+                .apply(inv.getArgument(0)));
         service = new BlogService(blogMapper, statMapper, followMapper, completedOrderQuery, redis,
-            new org.nearslot.content.config.ContentProperties());
+            new org.nearslot.content.config.ContentProperties(), cacheManager);
     }
 
     @Test
