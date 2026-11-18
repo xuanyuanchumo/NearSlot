@@ -11,7 +11,7 @@ USE nearslot;
 
 -- technician: 缺 updated_at
 SET @c := (SELECT COUNT(*) FROM information_schema.columns
-  WHERE table_schema='nearslot' AND table_name='technician' AND column_name='updated_at');
+  WHERE table_schema=DATABASE() AND table_name='technician' AND column_name='updated_at');
 SET @sql := IF(@c=0,
   'ALTER TABLE technician ADD COLUMN updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP',
   'SELECT 1');
@@ -19,14 +19,14 @@ PREPARE st FROM @sql; EXECUTE st; DEALLOCATE PREPARE st;
 
 -- service_item: 缺 created_at 与 updated_at
 SET @c := (SELECT COUNT(*) FROM information_schema.columns
-  WHERE table_schema='nearslot' AND table_name='service_item' AND column_name='created_at');
+  WHERE table_schema=DATABASE() AND table_name='service_item' AND column_name='created_at');
 SET @sql := IF(@c=0,
   'ALTER TABLE service_item ADD COLUMN created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP',
   'SELECT 1');
 PREPARE st FROM @sql; EXECUTE st; DEALLOCATE PREPARE st;
 
 SET @c := (SELECT COUNT(*) FROM information_schema.columns
-  WHERE table_schema='nearslot' AND table_name='service_item' AND column_name='updated_at');
+  WHERE table_schema=DATABASE() AND table_name='service_item' AND column_name='updated_at');
 SET @sql := IF(@c=0,
   'ALTER TABLE service_item ADD COLUMN updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP',
   'SELECT 1');
@@ -34,6 +34,6 @@ PREPARE st FROM @sql; EXECUTE st; DEALLOCATE PREPARE st;
 
 SELECT table_name, group_concat(column_name) AS audit_cols
 FROM information_schema.columns
-WHERE table_schema='nearslot' AND column_name IN ('created_at','updated_at')
+WHERE table_schema=DATABASE() AND column_name IN ('created_at','updated_at')
   AND table_name IN ('technician','service_item','shop','time_slot','appointment_order','appointment_voucher')
 GROUP BY table_name;

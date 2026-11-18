@@ -16,7 +16,7 @@ USE nearslot;
 
 -- 1) 若旧的生成列/索引已存在则跳过（幂等）
 SET @has_gen := (SELECT COUNT(*) FROM information_schema.columns
-  WHERE table_schema='nearslot' AND table_name='appointment_order'
+  WHERE table_schema=DATABASE() AND table_name='appointment_order'
     AND column_name='active_user_slot');
 SET @sql := IF(@has_gen=0,
   'ALTER TABLE appointment_order ADD COLUMN active_user_slot VARCHAR(64)
@@ -28,7 +28,7 @@ PREPARE st FROM @sql; EXECUTE st; DEALLOCATE PREPARE st;
 
 -- 2) 条件唯一索引
 SET @has_idx := (SELECT COUNT(*) FROM information_schema.statistics
-  WHERE table_schema='nearslot' AND table_name='appointment_order'
+  WHERE table_schema=DATABASE() AND table_name='appointment_order'
     AND index_name='uq_active_user_slot');
 SET @sql := IF(@has_idx=0,
   'ALTER TABLE appointment_order ADD UNIQUE KEY uq_active_user_slot (active_user_slot)',
@@ -37,7 +37,7 @@ PREPARE st FROM @sql; EXECUTE st; DEALLOCATE PREPARE st;
 
 -- 3) 删除无条件唯一约束（它才是取消后被锁死的直接原因）
 SET @has_old := (SELECT COUNT(*) FROM information_schema.statistics
-  WHERE table_schema='nearslot' AND table_name='appointment_order'
+  WHERE table_schema=DATABASE() AND table_name='appointment_order'
     AND index_name='uq_user_slot');
 SET @sql := IF(@has_old>0,
   'ALTER TABLE appointment_order DROP INDEX uq_user_slot',
@@ -46,5 +46,5 @@ PREPARE st FROM @sql; EXECUTE st; DEALLOCATE PREPARE st;
 
 SELECT 'appointment_order 索引' AS item, index_name, non_unique
 FROM information_schema.statistics
-WHERE table_schema='nearslot' AND table_name='appointment_order'
+WHERE table_schema=DATABASE() AND table_name='appointment_order'
 GROUP BY index_name, non_unique;

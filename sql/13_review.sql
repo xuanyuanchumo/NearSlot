@@ -29,6 +29,6 @@ CREATE TABLE IF NOT EXISTS appointment_review (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='服务评价（履约驱动）';
 
 SELECT table_name, (SELECT COUNT(*) FROM information_schema.columns c
-  WHERE c.table_schema='nearslot' AND c.table_name=t.table_name) AS cols
+  WHERE c.table_schema=DATABASE() AND c.table_name=t.table_name) AS cols
 FROM information_schema.tables t
-WHERE t.table_schema='nearslot' AND t.table_name='appointment_review';
+WHERE t.table_schema=DATABASE() AND t.table_name='appointment_review';

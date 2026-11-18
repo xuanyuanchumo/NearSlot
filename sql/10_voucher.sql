@@ -30,4 +30,4 @@ CREATE TABLE IF NOT EXISTS appointment_voucher (
 
 SELECT 'appointment_voucher' AS table_name, COUNT(*) AS cols
 FROM information_schema.columns
-WHERE table_schema='nearslot' AND table_name='appointment_voucher';
+WHERE table_schema=DATABASE() AND table_name='appointment_voucher';

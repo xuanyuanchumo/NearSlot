@@ -9,6 +9,6 @@ USE nearslot;
 
 -- appointment_order：对账状态列
 SET @c := (SELECT COUNT(*) FROM information_schema.columns
-  WHERE table_schema='nearslot' AND table_name='appointment_order' AND column_name='reconcile_status');
+  WHERE table_schema=DATABASE() AND table_name='appointment_order' AND column_name='reconcile_status');
 SET @sql := IF(@c=0, 'ALTER TABLE appointment_order ADD COLUMN reconcile_status TINYINT NULL COMMENT \'对账状态 1待对账 2不一致 4已一致\'', 'SELECT 1');
 PREPARE st FROM @sql; EXECUTE st; DEALLOCATE PREPARE st;
