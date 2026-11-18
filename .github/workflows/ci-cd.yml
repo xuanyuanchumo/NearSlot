@@ -122,6 +122,8 @@ jobs:
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as s:
               s.write(f"## 覆盖率\n\n行覆盖 **{line}%**（{tot[0]}/{tot[1]}）\n")
           PY
+      - name: 构建产物新鲜度门禁（BL-BUILD-01：改码未构建/构建跳过必红）
+        run: python3 scripts/dev/check_freshness.py --quiet
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: jacoco-reports, path: '*/target/site/jacoco/', retention-days: 7 }
