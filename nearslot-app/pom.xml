@@ -17,6 +17,12 @@
     <!-- Actuator + Prometheus：application.yaml 已配置 management.endpoints 暴露，
          此前缺依赖导致 /actuator/* 全部 404（本轮修复） -->
     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-actuator</artifactId></dependency>
+    <!-- Flyway 迁移框架（BL-DB-01）：版本表管理替代手工按序脚本；
+         基线配置见 application.yaml flyway 段（存量库 baseline-on-migrate） -->
+    <dependency><groupId>org.flywaydb</groupId><artifactId>flyway-core</artifactId></dependency>
+    <dependency><groupId>org.flywaydb</groupId><artifactId>flyway-mysql</artifactId></dependency>
+    <!-- Boot 4 自动配置模块化：spring-boot-flyway 提供 FlywayAutoConfiguration -->
+    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-flyway</artifactId></dependency>
     <dependency><groupId>io.micrometer</groupId><artifactId>micrometer-registry-prometheus</artifactId></dependency>
     <dependency><groupId>com.baizhukui</groupId><artifactId>knife4j-openapi3-boot4-spring-boot-starter</artifactId><version>${knife4j.version}</version></dependency>
     <!-- MyBatis-Plus 分页/防全表插件所在模块（3.5.9+ 从 extension 拆出，starter 不传递）。
