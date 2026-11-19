@@ -47,6 +47,13 @@ services:
       MYSQL_HOST: mysql
       REDIS_HOST: redis
       RABBITMQ_HOST: rabbitmq
+      # verify profile 的 yaml 把 redis/rabbitmq host 硬编码 localhost（Spring 占位符
+      # 只对部分属性生效），这里用 relaxed-binding 全量覆盖（容器内服务名 + 内部端口）
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PORT: 6379
+      SPRING_RABBITMQ_HOST: rabbitmq
+      SPRING_RABBITMQ_PORT: 5672
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/nearslot?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false
       SPRING_PROFILES_ACTIVE: verify
       MYSQL_PORT: 3306
     depends_on:
