@@ -23,6 +23,8 @@ public class CommentService {
 
     private final BlogCommentMapper commentMapper;
     private final BlogMapper blogMapper;
+    /** 站内通知（BL-OPS-02）：评论通知作者/被回复人。 */
+    private final NotifyService notifyService;
 
     /** 发表评论（parentId 非空即楼中楼回复）。 */
     @Transactional(rollbackFor = Exception.class)
@@ -56,6 +58,19 @@ public class CommentService {
             new com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<Blog>()
                 .eq("id", blogId)
                 .setSql("comments = comments + 1"));
+        // BL-OPS-02：通知笔记作者（自评论不通知）；楼中楼回复时同时通知父评论人
+        if (!userId.equals(blog.getUserId())) {
+            notifyService.notify(blog.getUserId(), "comment", "笔记收到新评论",
+                "你的笔记收到新评论：" + (content.length() > 60 ? content.substring(0, 60) + "…" : content), blogId);
+        }
+        if (parentId != null) {
+            BlogComment parent = commentMapper.selectById(parentId);
+            if (parent != null && !parent.getUserId().equals(userId)
+                && !parent.getUserId().equals(blog.getUserId())) {
+                notifyService.notify(parent.getUserId(), "comment", "你的评论收到回复",
+                    "有人回复了你的评论：" + (content.length() > 60 ? content.substring(0, 60) + "…" : content), blogId);
+            }
+        }
         return c.getId();
     }
 

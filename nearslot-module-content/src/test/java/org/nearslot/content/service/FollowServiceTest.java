@@ -41,7 +41,8 @@ class FollowServiceTest {
         setOps = mock(SetOperations.class);
         when(redis.opsForSet()).thenReturn(setOps);
         service = new FollowService(followMapper, statMapper, redis,
-            new org.nearslot.content.config.ContentProperties());
+            new org.nearslot.content.config.ContentProperties(), new org.nearslot.content.service.NotifyService(
+            mock(org.nearslot.content.mapper.UserNotificationMapper.class)));
     }
 
     @Test

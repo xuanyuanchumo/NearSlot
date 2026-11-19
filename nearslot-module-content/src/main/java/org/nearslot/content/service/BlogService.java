@@ -48,6 +48,8 @@ public class BlogService {
     private final org.nearslot.content.config.ContentProperties props;
     /** 多级缓存（BL-CONTENT-02）：点赞态 L1(Caffeine)+L2(Redis)，消除热点 key 读放大。 */
     private final org.nearslot.framework.cache.CacheManager cacheManager;
+    /** 站内通知（BL-OPS-02）：点赞通知作者。 */
+    private final NotifyService notifyService;
 
     /**
      * 发布笔记（履约驱动）。
@@ -141,6 +143,11 @@ public class BlogService {
                 .setSql("liked_received = liked_received + 1"));
         // BL-CONTENT-02：点赞态变化必须失效 L1+L2，否则缓存窗口内读到旧态
         cacheManager.invalidate(likeCacheKey(userId, blogId));
+        // BL-OPS-02：通知作者（自己给自己点赞不通知）；旁路 fail-open
+        if (!userId.equals(blog.getUserId())) {
+            notifyService.notify(blog.getUserId(), "like", "收到新的点赞",
+                "你的笔记《" + (blog.getTitle() == null ? "" : blog.getTitle()) + "》收到新的点赞", blogId);
+        }
         return true;
     }
 

@@ -25,7 +25,8 @@ class CommentServiceTest {
     void setUp() {
         commentMapper = mock(BlogCommentMapper.class);
         blogMapper = mock(BlogMapper.class);
-        service = new CommentService(commentMapper, blogMapper);
+        service = new CommentService(commentMapper, blogMapper, new org.nearslot.content.service.NotifyService(
+            mock(org.nearslot.content.mapper.UserNotificationMapper.class)));
     }
 
     private Blog blog() {
