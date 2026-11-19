@@ -106,6 +106,12 @@ onMounted(() => {
         <h1 class="ns-title">发布笔记</h1>
         <p class="ns-text-muted">履约驱动：仅可选择你已完成的订单（防刷内容，ADR-026）</p>
       </div>
+      <div class="ns-row">
+        <el-button text @click="router.push('/')">
+          <el-icon><ArrowLeft /></el-icon>
+          <span class="ns-btn-text">返回首页</span>
+        </el-button>
+      </div>
     </header>
 
     <el-form label-position="top" class="ns-card ns-publish">

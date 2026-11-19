@@ -96,7 +96,13 @@ onMounted(() => {
         <h1 class="ns-title">签到与积分</h1>
         <p class="ns-text-muted">每日签到得积分，连续签到有额外奖励</p>
       </div>
-      <el-button text :loading="loading" @click="load">刷新</el-button>
+      <div class="ns-row">
+        <el-button text @click="router.push('/')">
+          <el-icon><ArrowLeft /></el-icon>
+          <span class="ns-btn-text">返回首页</span>
+        </el-button>
+        <el-button text :loading="loading" @click="load">刷新</el-button>
+      </div>
     </header>
 
     <PageState

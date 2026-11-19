@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { useRouter } from "vue-router";
+
+const router = useRouter();
 /**
  * 商家经营报表（BL-OPS-01 / FR-14）。
  *
@@ -74,7 +77,13 @@ onMounted(() => {
         <h1 class="ns-title">经营报表</h1>
         <p class="ns-text-muted">收入口径：支付成功（已确认/已完成）订单</p>
       </div>
-      <el-button text :loading="loading" @click="load">刷新</el-button>
+      <div class="ns-row">
+        <el-button text @click="router.push('/')">
+          <el-icon><ArrowLeft /></el-icon>
+          <span class="ns-btn-text">返回首页</span>
+        </el-button>
+        <el-button text :loading="loading" @click="load">刷新</el-button>
+      </div>
     </header>
 
     <PageState :state="pageState" :error-text="errorMessage" :skeleton-rows="3" @retry="load">

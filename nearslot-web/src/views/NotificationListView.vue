@@ -8,8 +8,11 @@
  * - a11y：通知列表语义 ul/li，未读徽标可被屏幕阅读器读取。
  */
 import { computed, onMounted, ref } from "vue";
+import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import PageState from "@/components/PageState.vue";
+
+const router = useRouter();
 import {
   fetchNotifications,
   markAllRead,
@@ -101,6 +104,10 @@ onMounted(() => {
         </p>
       </div>
       <div class="ns-row">
+        <el-button text @click="router.push('/')">
+          <el-icon><ArrowLeft /></el-icon>
+          <span class="ns-btn-text">返回首页</span>
+        </el-button>
         <el-button
           text
           :loading="markingAll"

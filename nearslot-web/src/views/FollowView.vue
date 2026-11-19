@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { useRouter } from "vue-router";
+
+const router = useRouter();
 /**
  * 关注与粉丝（FR-8 / ADR-028 / BL-FE-02）。
  *
@@ -87,7 +90,13 @@ onMounted(() => {
         <h1 class="ns-title">关注与粉丝</h1>
         <p class="ns-text-muted">社交统计走冗余计数，实时可靠</p>
       </div>
-      <el-button text :loading="loading" @click="load">刷新</el-button>
+      <div class="ns-row">
+        <el-button text @click="router.push('/')">
+          <el-icon><ArrowLeft /></el-icon>
+          <span class="ns-btn-text">返回首页</span>
+        </el-button>
+        <el-button text :loading="loading" @click="load">刷新</el-button>
+      </div>
     </header>
 
     <PageState :state="pageState" :error-text="errorMessage" :skeleton-rows="2" @retry="load">
