@@ -59,6 +59,12 @@ const routes: RouteRecordRaw[] = [
     meta: { title: "签到与积分", requiresAuth: true },
   },
   {
+    path: "/follows",
+    name: "follows",
+    component: () => import("@/views/FollowView.vue"),
+    meta: { title: "关注与粉丝", requiresAuth: true },
+  },
+  {
     path: "/:pathMatch(.*)*",
     name: "not-found",
     component: () => import("@/views/NotFoundView.vue"),
