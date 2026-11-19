@@ -47,6 +47,12 @@ const routes: RouteRecordRaw[] = [
     meta: { title: "通知中心", requiresAuth: true },
   },
   {
+    path: "/blogs",
+    name: "blogs",
+    component: () => import("@/views/BlogsView.vue"),
+    meta: { title: "社区笔记", requiresAuth: true },
+  },
+  {
     path: "/:pathMatch(.*)*",
     name: "not-found",
     component: () => import("@/views/NotFoundView.vue"),
