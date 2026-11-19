@@ -39,6 +39,8 @@ node_modules/
 dist/
 .vite/
 *.local
+# 例外：本地容器化验证镜像构建文件（BL-DEP-01）；*.local 模式本意是忽略 .local 后缀文件
+!Dockerfile.local
 unplugin-auto-import/
 auto-imports.d.ts
 components.d.ts
