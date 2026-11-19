@@ -41,6 +41,14 @@ services:
     image: nearslot-app:local
     build: .
     env_file: .env
+    # BL-DEP-01：容器内 localhost 指容器自身 —— 必须覆盖为 compose 服务名；
+    # （.env 的 host 值为 jar 直跑形态，此处显式覆盖而非改 .env，两种形态互不干扰）
+    environment:
+      MYSQL_HOST: mysql
+      REDIS_HOST: redis
+      RABBITMQ_HOST: rabbitmq
+      SPRING_PROFILES_ACTIVE: verify
+      MYSQL_PORT: 3306
     depends_on:
       mysql: { condition: service_healthy }
       redis: { condition: service_healthy }
