@@ -125,6 +125,10 @@ public class ContentReportService {
         if (!"RESOLVED".equals(action) && !"DISMISSED".equals(action)) {
             throw new BaseException(BaseCode.BAD_REQUEST, "不支持的处置动作");
         }
+        ContentReport r = reportMapper.selectById(reportId);
+        if (r == null) {
+            throw new BaseException(BaseCode.NOT_FOUND, "工单不存在");
+        }
         int affected = reportMapper.update(null,
             new UpdateWrapper<ContentReport>()
                 .eq("id", reportId)
@@ -134,7 +138,31 @@ public class ContentReportService {
         if (affected == 0) {
             throw new BaseException(BaseCode.NOT_FOUND, "工单不存在或已被处理");
         }
+        // BL-CONTENT-03：RESOLVED = 判定违规成立 → 对目标执行下架（CAS 条件更新）。
+        // DISMISSED = 驳回（不处理目标）。下架是逻辑删除（与各对象自身语义一致）。
+        if ("RESOLVED".equals(action)) {
+            takedownTarget(r.getTargetType(), r.getTargetId());
+        }
         log.info("举报工单已处理 reportId={} action={} by={}", reportId, action, handledBy);
+    }
+
+    /**
+     * 下架被判定违规的目标（CAS：对象仍处于可visible状态才生效——
+     * 若作者已自行删除/下架则 0 行，不报错（幂等收敛））。
+     */
+    private void takedownTarget(String targetType, Long targetId) {
+        switch (targetType) {
+            case "blog" -> blogMapper.update(null,
+                new com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<org.nearslot.content.entity.Blog>()
+                    .eq("id", targetId).eq("status", 1).set("status", 2));
+            case "comment" -> commentMapper.update(null,
+                new com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<org.nearslot.content.entity.BlogComment>()
+                    .eq("id", targetId).eq("status", 1).set("status", 2));
+            case "review" -> reviewMapper.update(null,
+                new com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<org.nearslot.content.entity.AppointmentReview>()
+                    .eq("id", targetId).eq("status", 1).set("status", 2));
+            default -> { /* 不可达：TARGET_TYPES 已约束 */ }
+        }
     }
 
     /** 目标存在性校验（三类对象分别查表）。 */

@@ -102,9 +102,48 @@ class ContentReportServiceTest {
     @Test
     @DisplayName("resolve: 非 PENDING 状态 → 40401（CAS 防并发双处理）")
     void resolveCasOnlyPending() {
+        when(reportMapper.selectById(9001L)).thenReturn(pendingReport("blog", 5001L));
         when(reviewMapper.update(isNull(), any(UpdateWrapper.class))).thenReturn(0);
         BaseException ex = assertThrows(BaseException.class,
             () -> service.resolve(1003L, 9001L, "RESOLVED"));
         assertEquals(BaseCode.NOT_FOUND, ex.getCode());
+    }
+
+    private ContentReport pendingReport(String targetType, Long targetId) {
+        ContentReport r = new ContentReport();
+        r.setId(9001L);
+        r.setReporterId(1001L);
+        r.setTargetType(targetType);
+        r.setTargetId(targetId);
+        r.setReason("spam");
+        r.setStatus("PENDING");
+        return r;
+    }
+
+    @Test
+    @DisplayName("BL-CONTENT-03 takedown：RESOLVED → blog 下架（status 1→2，CAS）")
+    void resolvedTakesDownBlog() throws Exception {
+        ContentReport r = pendingReport("blog", 5001L);
+        when(reportMapper.selectById(9001L)).thenReturn(r);
+        when(reportMapper.update(isNull(), any(UpdateWrapper.class))).thenReturn(1);
+        when(blogMapper.update(isNull(), any(UpdateWrapper.class))).thenReturn(1);
+        when(reviewMapper.update(isNull(), any(UpdateWrapper.class))).thenReturn(1);
+
+        service.resolve(1003L, 9001L, "RESOLVED");
+
+        // 目标下架走 blogMapper.update（status 1→2）；工单流转 RESOLVED
+        verify(blogMapper).update(isNull(), any(UpdateWrapper.class));
+        verify(reportMapper).update(isNull(), any(UpdateWrapper.class));
+    }
+
+    @Test
+    @DisplayName("takedown：DISMISSED 驳回不下架目标")
+    void dismissedDoesNotTakeDown() {
+        ContentReport r = pendingReport("blog", 5001L);
+        when(reportMapper.selectById(9001L)).thenReturn(r);
+        when(reportMapper.update(isNull(), any(UpdateWrapper.class))).thenReturn(1);
+
+        service.resolve(1003L, 9001L, "DISMISSED");
+        verify(blogMapper, never()).update(isNull(), any(UpdateWrapper.class));
     }
 }
