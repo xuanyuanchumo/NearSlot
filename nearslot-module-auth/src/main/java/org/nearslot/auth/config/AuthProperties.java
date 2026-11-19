@@ -37,6 +37,14 @@ public class AuthProperties {
     /** IP 维度最大失败次数（滑动窗口内）。 */
     private int maxFailIp = 5;
 
+    // ---- 短信（BL-AUTH-01 / FR-1.1）----
+
+    /** 短信发送实现：log（dev 缺省，日志模拟）| cloud（生产真实网关，需注册实现 Bean）。 */
+    private String smsSender = "log";
+
+    /** 响应体是否回显验证码——dev 便利；生产必须 false（FR-1.1 安全要求）。 */
+    private boolean smsEchoCode = true;
+
     /** 登录验证码有效期（秒）。 */
     private long loginCodeTtlSeconds = 300L;
 

@@ -28,6 +28,8 @@ public class AuthController {
     private static final SecureRandom RANDOM = new SecureRandom();
 
     private final LoginService loginService;
+    /** 短信发送 SPI（BL-AUTH-01）：log 缺省 / cloud 生产。 */
+    private final org.nearslot.auth.sms.SmsSender smsSender;
     private final TokenService tokenService;
     /** 认证与风控参数（RT TTL 等）外置到 `nearslot.auth.*`。 */
     private final org.nearslot.auth.config.AuthProperties props;
@@ -59,11 +61,17 @@ public class AuthController {
      * 注意：当前仅生成随机码写入 Redis 并返回（dev 便利），**未接短信网关**；
      * 生产必须改为下发短信且响应体中不得回显验证码。
      */
-    @Operation(summary = "下发验证码", description = "生成 6 位验证码写入 Redis(60s)。生产需接短信网关，响应不得回显")
+    @Operation(summary = "下发验证码", description = "生成 6 位验证码写入 Redis(60s)；经短信 SPI 下发。响应回显由 nearslot.sms.echo-code 控制（生产必须 false）")
     @PostMapping("/code")
     public Result<String> sendCode(@RequestParam("phone") String phone) {
         String code = String.format("%06d", RANDOM.nextInt(1_000_000));
         loginService.issueCode(phone, code);
+        // BL-AUTH-01：经短信 SPI 下发（dev=日志模拟 / 生产=真实网关实现）
+        smsSender.send(phone, code);
+        // 回显受显式配置控制：echo-code=false（生产）时响应体只回 ok，不泄露验证码
+        if (!props.isSmsEchoCode()) {
+            return Result.ok("ok");
+        }
         return Result.ok(code);
     }
 

@@ -64,7 +64,9 @@ class AuthWebLayerTest {
     void loginSetsRefreshHeader() {
         var loginService = mock(LoginService.class);
         var tokenService = mock(TokenService.class);
-        var controller = new AuthController(loginService, tokenService, new org.nearslot.auth.config.AuthProperties());
+        var controller = new AuthController(loginService,
+            new org.nearslot.auth.sms.LogSmsSender(), tokenService,
+            new org.nearslot.auth.config.AuthProperties());
         var req = new org.nearslot.auth.dto.LoginRequest();
         req.setPhone("13800138000");
         req.setPassword("pass12345");

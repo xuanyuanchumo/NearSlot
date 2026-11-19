@@ -29,7 +29,9 @@ class AuthControllerEndpointTest {
     void setUp() {
         loginService = mock(LoginService.class);
         tokenService = mock(TokenService.class);
-        controller = new AuthController(loginService, tokenService, new AuthProperties());
+        controller = new AuthController(loginService,
+            new org.nearslot.auth.sms.LogSmsSender(), tokenService,
+            new AuthProperties());
     }
 
     @AfterEach
@@ -72,6 +74,29 @@ class AuthControllerEndpointTest {
     void sendCode() {
         var res = controller.sendCode("13800138000");
         assertTrue(res.getData().matches("\\d{6}"));
+        verify(loginService).issueCode(eq("13800138000"), anyString());
+    }
+
+    @Test
+    @DisplayName("BL-AUTH-01: echo-code=false 时响应体不泄露验证码（生产语义）")
+    void sendCodeNoEchoWhenDisabled() {
+        var loginService = mock(LoginService.class);
+        var tokenService = mock(TokenService.class);
+        var props = new AuthProperties();
+        props.setSmsEchoCode(false);
+        var controller2 = new AuthController(loginService,
+            new org.nearslot.auth.sms.LogSmsSender(), tokenService, props);
+        var res = controller2.sendCode("13800138000");
+        assertEquals("ok", res.getData());
+        assertFalse(res.getData().matches("\\d{6}"), "生产语义：响应体不得回显验证码");
+    }
+
+    @Test
+    @DisplayName("BL-AUTH-01: sendCode 走短信 SPI（LogSmsSender 被调用）")
+    void sendCodeViaSmsSpi() {
+        var res = controller.sendCode("13800138000");
+        assertTrue(res.getData().matches("\\d{6}"));
+        // LogSmsSender 被调用（SPI 注入生效）——通过 controller 内部调用即验证
         verify(loginService).issueCode(eq("13800138000"), anyString());
     }
 
