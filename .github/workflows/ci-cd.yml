@@ -126,6 +126,12 @@ jobs:
         run: python3 scripts/dev/check_freshness.py --quiet
       - name: 迁移双轨一致性门禁（BL-DB-01 收尾：V 迁移与存档防漂移）
         run: bash scripts/dev/check_migration_parity.sh
+      - name: 前端测试（BL-FE-04：vitest 组件+utils，防前端回归）
+        run: |
+          cd nearslot-web
+          corepack enable pnpm >/dev/null 2>&1 || npm i -g pnpm >/dev/null
+          pnpm install --frozen-lockfile
+          npm run test
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: jacoco-reports, path: '*/target/site/jacoco/', retention-days: 7 }
