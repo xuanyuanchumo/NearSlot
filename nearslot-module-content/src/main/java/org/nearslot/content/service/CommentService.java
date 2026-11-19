@@ -25,6 +25,8 @@ public class CommentService {
     private final BlogMapper blogMapper;
     /** 站内通知（BL-OPS-02）：评论通知作者/被回复人。 */
     private final NotifyService notifyService;
+    /** 敏感词过滤（BL-CONTENT-03）。 */
+    private final org.nearslot.framework.security.SensitiveWordFilter sensitiveWordFilter;
 
     /** 发表评论（parentId 非空即楼中楼回复）。 */
     @Transactional(rollbackFor = Exception.class)
@@ -34,6 +36,12 @@ public class CommentService {
         }
         if (content.length() > 1024) {
             throw new BaseException(BaseCode.BAD_REQUEST, "评论过长（最多 1024 字）");
+        }
+        // BL-CONTENT-03：敏感词校验（命中即拒 + 留痕日志）
+        var hits = sensitiveWordFilter.findHits(content);
+        if (!hits.isEmpty()) {
+            log.warn("评论命中敏感词 userId={} blogId={} hits={}", userId, blogId, hits);
+            throw new BaseException(BaseCode.BAD_REQUEST, "评论包含违规词汇，请修改后重试");
         }
         Blog blog = blogMapper.selectById(blogId);
         if (blog == null || blog.getStatus() == null || blog.getStatus() != 1) {

@@ -55,7 +55,8 @@ class BlogServiceTest {
                 .apply(inv.getArgument(0)));
         service = new BlogService(blogMapper, statMapper, followMapper, completedOrderQuery, redis,
             new org.nearslot.content.config.ContentProperties(), cacheManager, new org.nearslot.content.service.NotifyService(
-            mock(org.nearslot.content.mapper.UserNotificationMapper.class)));
+            mock(org.nearslot.content.mapper.UserNotificationMapper.class)),
+            new org.nearslot.framework.security.SensitiveWordFilter());
     }
 
     @Test

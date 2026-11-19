@@ -45,7 +45,8 @@ class BlogLikeCacheTest {
         cacheManager = mock(CacheManager.class);
         service = new BlogService(blogMapper, statMapper, followMapper, completedOrderQuery, redis,
             new org.nearslot.content.config.ContentProperties(), cacheManager, new org.nearslot.content.service.NotifyService(
-            mock(org.nearslot.content.mapper.UserNotificationMapper.class)));
+            mock(org.nearslot.content.mapper.UserNotificationMapper.class)),
+            new org.nearslot.framework.security.SensitiveWordFilter());
     }
 
     private org.nearslot.content.entity.Blog blog() {

@@ -26,7 +26,8 @@ class CommentServiceTest {
         commentMapper = mock(BlogCommentMapper.class);
         blogMapper = mock(BlogMapper.class);
         service = new CommentService(commentMapper, blogMapper, new org.nearslot.content.service.NotifyService(
-            mock(org.nearslot.content.mapper.UserNotificationMapper.class)));
+            mock(org.nearslot.content.mapper.UserNotificationMapper.class)),
+            new org.nearslot.framework.security.SensitiveWordFilter());
     }
 
     private Blog blog() {

@@ -50,6 +50,8 @@ public class BlogService {
     private final org.nearslot.framework.cache.CacheManager cacheManager;
     /** 站内通知（BL-OPS-02）：点赞通知作者。 */
     private final NotifyService notifyService;
+    /** 敏感词过滤（BL-CONTENT-03）：DFA 词库在 framework，命中即拒。 */
+    private final org.nearslot.framework.security.SensitiveWordFilter sensitiveWordFilter;
 
     /**
      * 发布笔记（履约驱动）。
@@ -60,6 +62,13 @@ public class BlogService {
     public Long publish(Long userId, Long orderId, String title, String content, String images) {
         if (content == null || content.isBlank()) {
             throw new BaseException(BaseCode.BAD_REQUEST, "笔记内容不能为空");
+        }
+        // BL-CONTENT-03：敏感词校验（命中即拒 + 命中词留痕日志；不做静默截断）
+        var hits = sensitiveWordFilter.findHits(title + "\n" + content);
+        if (!hits.isEmpty()) {
+            log.warn("笔记发布命中敏感词 userId={} orderId={} hits={}", userId, orderId, hits);
+            throw new BaseException(BaseCode.BAD_REQUEST,
+                "内容包含违规词汇，请修改后重试");
         }
         // ADR-026：只有本人已完成订单才能发笔记
         if (!completedOrderQuery.isCompletedBy(userId, orderId)) {
