@@ -33,6 +33,9 @@ import java.util.stream.Collectors;
  */
 @Slf4j
 @Component
+// BL-MEDIA-03：type=local（或缺省）时注册本实现；与 S3FileStorage 互斥注册
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
+    name = "nearslot.storage.type", havingValue = "local", matchIfMissing = true)
 @RequiredArgsConstructor
 public class LocalFileStorage implements FileStorage {
 

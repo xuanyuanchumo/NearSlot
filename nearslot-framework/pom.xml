@@ -18,5 +18,12 @@
     <!-- 仅用 MP 的 IdWorker（雪花 ID），不引入 ORM，保持 framework 零业务语义 -->
     <dependency><groupId>com.baomidou</groupId><artifactId>mybatis-plus-core</artifactId></dependency>
     <dependency><groupId>com.tngtech.archunit</groupId><artifactId>archunit-junit5</artifactId><scope>test</scope></dependency>
+    <!-- MinIO S3 兼容客户端（BL-MEDIA-03）：S3FileStorage 用；optional=false 使
+         依赖随 framework 传递。版本固定 8.5.x（MinIO 官方 SDK，轻量于 AWS SDK v2） -->
+    <dependency>
+      <groupId>io.minio</groupId>
+      <artifactId>minio</artifactId>
+      <version>8.5.17</version>
+    </dependency>
   </dependencies>
 </project>
