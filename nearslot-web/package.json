@@ -14,8 +14,8 @@
     "fmt": "vp fmt",
     "fmt:check": "vp fmt --check",
     "type-check": "vue-tsc --noEmit -p tsconfig.json",
-    "test": "vp test run",
-    "test:watch": "vp test"
+    "test": "vitest run",
+    "test:watch": "vitest"
   },
   "dependencies": {
     "@element-plus/icons-vue": "^2.3.2",
