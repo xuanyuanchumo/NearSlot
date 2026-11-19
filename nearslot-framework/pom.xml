@@ -25,5 +25,12 @@
       <artifactId>minio</artifactId>
       <version>8.5.17</version>
     </dependency>
+    <!-- 图片压缩归一（BL-MEDIA-01）：Thumbnailator 单 jar 无传递依赖，
+         超尺寸图写盘前等比缩到上限（MEDIA-01 验收） -->
+    <dependency>
+      <groupId>net.coobird</groupId>
+      <artifactId>thumbnailator</artifactId>
+      <version>0.4.20</version>
+    </dependency>
   </dependencies>
 </project>

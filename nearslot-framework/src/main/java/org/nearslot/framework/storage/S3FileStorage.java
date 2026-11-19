@@ -51,9 +51,12 @@ public class S3FileStorage implements FileStorage {
 
     private final StorageProperties props;
     private final MinioClient client;
+    /** 图片压缩归一（BL-MEDIA-01）。 */
+    private final ImageCompressor imageCompressor;
 
     public S3FileStorage(StorageProperties props) {
         this.props = props;
+        this.imageCompressor = new ImageCompressor(props);
         this.client = MinioClient.builder()
             .endpoint(props.getOssEndpoint())
             .credentials(props.getOssAccessKey(), props.getOssSecretKey())
@@ -88,8 +91,19 @@ public class S3FileStorage implements FileStorage {
         if (key.contains("..")) {
             throw new BaseException(BaseCode.BAD_REQUEST, "非法存储路径");
         }
-        InputStream body = new java.io.SequenceInputStream(
-            new java.io.ByteArrayInputStream(head), in);
+        // BL-MEDIA-01：压缩归一（超尺寸缩放/JPEG 质量）——head + 剩余流合成完整数据
+        byte[] rest;
+        try {
+            rest = in.readAllBytes();
+        } catch (java.io.IOException e) {
+            log.error("读取上传流剩余部分失败 filename={}", originalFilename, e);
+            throw new BaseException(BaseCode.BAD_REQUEST, "读取上传内容失败");
+        }
+        byte[] all = new byte[head.length + rest.length];
+        System.arraycopy(head, 0, all, 0, head.length);
+        System.arraycopy(rest, 0, all, head.length, rest.length);
+        byte[] processed = imageCompressor.compress(all, ext);
+        InputStream body = new ByteArrayInputStream(processed);
         try {
             ensureBucket();
             client.putObject(PutObjectArgs.builder()
