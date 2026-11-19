@@ -95,6 +95,14 @@ onBeforeUnmount(() => {
           <el-icon><Star /></el-icon>
           <span class="ns-btn-text">签到积分</span>
         </el-button>
+        <el-button text @click="router.push('/notifications')">
+          <el-icon><Bell /></el-icon>
+          <span class="ns-btn-text">消息中心</span>
+        </el-button>
+        <el-button text @click="router.push('/reports')">
+          <el-icon><TrendCharts /></el-icon>
+          <span class="ns-btn-text">经营报表</span>
+        </el-button>
         <el-button text @click="router.push('/agent')">
           <el-icon><ChatDotRound /></el-icon>
           <span class="ns-btn-text">AI 助手</span>
