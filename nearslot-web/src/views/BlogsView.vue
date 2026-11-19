@@ -120,7 +120,21 @@ onMounted(() => {
         <h1 class="ns-title">社区笔记</h1>
         <p class="ns-text-muted">履约用户分享的真实体验（发布需已完成订单）</p>
       </div>
-      <el-button text :loading="loading" @click="load">刷新</el-button>
+      <div class="ns-row">
+        <el-button text type="primary" @click="router.push('/blogs/publish')">
+          <el-icon><EditPen /></el-icon>
+          <span class="ns-btn-text">发布笔记</span>
+        </el-button>
+        <el-button text @click="router.push('/follows')">
+          <el-icon><User /></el-icon>
+          <span class="ns-btn-text">我的关注</span>
+        </el-button>
+        <el-button text @click="router.push('/notifications')">
+          <el-icon><Bell /></el-icon>
+          <span class="ns-btn-text">消息中心</span>
+        </el-button>
+        <el-button text :loading="loading" @click="load">刷新</el-button>
+      </div>
     </header>
 
     <PageState
