@@ -17,6 +17,10 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -122,12 +126,23 @@ public class BlogService {
         }
         // 只取前 N 个粉丝推送，避免单篇笔记无限放大（超过阈值的部分由读取端兜底）
         List<String> followers = followersOf(authorId, bigVThreshold);
+        if (followers.isEmpty()) return;
         long now = System.currentTimeMillis();
+        // BL-PERF-01：原实现对每个粉丝「ZADD + EXPIRE」两次往返（1000 粉 = 2000 次网络往返）。
+        // 改为一次 pipeline 提交；每个收件箱仍显式续期 7d，语义与逐条一致。
+        List<String> inboxKeys = new ArrayList<>(followers.size());
         for (String followerId : followers) {
-            redis.opsForZSet().add(RedisConstants.PREFIX + "feed:" + followerId,
-                String.valueOf(blogId), now);
-            redis.expire(RedisConstants.PREFIX + "feed:" + followerId, 7, TimeUnit.DAYS);
+            inboxKeys.add(RedisConstants.PREFIX + "feed:" + followerId);
         }
+        byte[] blogIdBytes = String.valueOf(blogId).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        redis.executePipelined((org.springframework.data.redis.core.RedisCallback<Object>) connection -> {
+            for (String inboxKey : inboxKeys) {
+                byte[] key = inboxKey.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                connection.zSetCommands().zAdd(key, now, blogIdBytes);
+                connection.keyCommands().expire(key, TimeUnit.DAYS.toSeconds(7));
+            }
+            return null;
+        });
         log.info("Feed 已推送 blogId={} 收件人数={}（大V阈值 {}）", blogId, followers.size(), bigVThreshold);
     }
 
@@ -210,6 +225,51 @@ public class BlogService {
         return Boolean.TRUE.equals(cached);
     }
 
+    /**
+     * 批量查点赞态（BL-PERF-01）：列表页原实现逐行调用 {@link #isLiked}，
+     * 每行一次 L1/L2 读穿（L2 未命中时还要一次 SET 成员判断）。
+     * 现改为 {@link CacheManager#getAll} 一次 multiGet + 缺失键一次批量回源（pipeline SISMEMBER）。
+     *
+     * @return blogId → 是否已点赞（仅包含入参中存在的键；userId 为空返回空 Map）
+     */
+    public Map<Long, Boolean> likedStates(Long userId, Collection<Long> blogIds) {
+        if (userId == null || blogIds == null || blogIds.isEmpty()) return Map.of();
+        List<Long> ids = blogIds.stream().distinct().toList();
+        List<String> cacheKeys = ids.stream().map(id -> likeCacheKey(userId, id)).toList();
+        Map<String, Boolean> states = cacheManager.getAll(cacheKeys, Boolean.class,
+            missing -> loadLikeStatesFromSet(userId, missing), props.getRelationCacheHours() * 3600L);
+        if (states == null) states = Map.of();
+        Map<Long, Boolean> out = new LinkedHashMap<>();
+        for (int i = 0; i < ids.size(); i++) {
+            out.put(ids.get(i), Boolean.TRUE.equals(states.get(cacheKeys.get(i))));
+        }
+        return out;
+    }
+
+    /** 批量回源：一次 pipeline 对多个 blog:like:{id} 执行 SISMEMBER，避免逐条往返。 */
+    private Map<String, Boolean> loadLikeStatesFromSet(Long userId, Collection<String> cacheKeys) {
+        List<String> keys = new ArrayList<>(cacheKeys);
+        if (keys.isEmpty()) return Map.of();
+        String member = String.valueOf(userId);
+        List<Object> results = redis.executePipelined(
+            (org.springframework.data.redis.core.RedisCallback<Object>) connection -> {
+                for (String cacheKey : keys) {
+                    // cacheKey 形如 nearslot:blog:like:cached:{uid}:{blogId}
+                    String blogId = cacheKey.substring(cacheKey.lastIndexOf(':') + 1);
+                    connection.setCommands().sIsMember(
+                        (LIKE_KEY + blogId).getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                        member.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                }
+                return null;
+            });
+        Map<String, Boolean> out = new HashMap<>();
+        for (int i = 0; i < keys.size(); i++) {
+            Object v = results == null || i >= results.size() ? null : results.get(i);
+            out.put(keys.get(i), Boolean.TRUE.equals(v));
+        }
+        return out;
+    }
+
     /** 笔记详情（含点赞态）。 */
     public Map<String, Object> detail(Long userId, Long blogId) {
         Blog blog = blogMapper.selectById(blogId);
@@ -227,9 +287,7 @@ public class BlogService {
             .orderByDesc(Blog::getId);
         var p = blogMapper.selectPage(
             new com.baomidou.mybatisplus.extension.plugins.pagination.Page<>(page, size), q);
-        return PageResult.ofPage(
-            p.getRecords().stream().map(b -> toView(b, isLiked(userId, b.getId()))).toList(),
-            p.getTotal(), p.getCurrent(), p.getSize(), p.getPages());
+        return toPage(p, userId);
     }
 
     /** 我的笔记。 */
@@ -244,9 +302,7 @@ public class BlogService {
             .orderByDesc(Blog::getId);
         var p = blogMapper.selectPage(
             new com.baomidou.mybatisplus.extension.plugins.pagination.Page<>(page, size), q);
-        return PageResult.ofPage(
-            p.getRecords().stream().map(b -> toView(b, isLiked(userId, b.getId()))).toList(),
-            p.getTotal(), p.getCurrent(), p.getSize(), p.getPages());
+        return toPage(p, userId);
     }
 
     /** 按店铺查笔记（店铺详情页"用户评价"入口）。 */
@@ -257,9 +313,17 @@ public class BlogService {
             .orderByDesc(Blog::getId);
         var p = blogMapper.selectPage(
             new com.baomidou.mybatisplus.extension.plugins.pagination.Page<>(page, size), q);
-        return PageResult.ofPage(
-            p.getRecords().stream().map(b -> toView(b, isLiked(userId, b.getId()))).toList(),
-            p.getTotal(), p.getCurrent(), p.getSize(), p.getPages());
+        return toPage(p, userId);
+    }
+
+    /** 列表分页统一装配（BL-PERF-01）：点赞态一次批量取，禁止逐行 isLiked。 */
+    private PageResult<Map<String, Object>> toPage(
+            com.baomidou.mybatisplus.extension.plugins.pagination.Page<Blog> p, Long userId) {
+        List<Blog> records = p.getRecords();
+        Map<Long, Boolean> states = likedStates(userId, records.stream().map(Blog::getId).toList());
+        List<Map<String, Object>> items = records.stream()
+            .map(b -> toView(b, Boolean.TRUE.equals(states.get(b.getId())))).toList();
+        return PageResult.ofPage(items, p.getTotal(), p.getCurrent(), p.getSize(), p.getPages());
     }
 
     private Map<String, Object> toView(Blog b, boolean liked) {
@@ -282,6 +346,27 @@ public class BlogService {
     public int followerCountOf(Long userId) {
         UserSocialStat stat = statMapper.selectById(userId);
         return stat == null || stat.getFollowerCount() == null ? 0 : stat.getFollowerCount();
+    }
+
+    /**
+     * 批量取粉丝数（BL-PERF-01）：Feed 合并大 V 时一次 {@code IN} 查询，
+     * 替代对关注列表逐个 {@code selectById}（N+1 DB 往返）。
+     * 缺失统计行的用户按 0 粉丝处理（与 {@link #followerCountOf} 一致）。
+     */
+    public Map<Long, Integer> followerCounts(Collection<Long> userIds) {
+        if (userIds == null || userIds.isEmpty()) return Map.of();
+        List<Long> ids = userIds.stream().distinct().toList();
+        List<UserSocialStat> stats = statMapper.selectBatchIds(ids);
+        Map<Long, Integer> counts = new HashMap<>();
+        for (Long id : ids) counts.put(id, 0);
+        if (stats != null) {
+            for (UserSocialStat s : stats) {
+                if (s != null && s.getUserId() != null) {
+                    counts.put(s.getUserId(), s.getFollowerCount() == null ? 0 : s.getFollowerCount());
+                }
+            }
+        }
+        return counts;
     }
 
     /**
