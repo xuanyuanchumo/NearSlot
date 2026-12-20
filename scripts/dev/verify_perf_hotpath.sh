@@ -26,6 +26,8 @@ W=./_e2e_tmp; mkdir -p "$W"
 
 json() { python -c "import sys,json;d=json.load(sys.stdin);print($1)" 2>/dev/null; }
 MYSQL() { docker exec nearslot-mysql sh -c "mysql -uroot -p\"\$MYSQL_ROOT_PASSWORD\" -N -e \"$1\"" 2>/dev/null | tail -1; }
+RP=$(grep -E '^REDIS_PASSWORD=' .env | cut -d= -f2-)
+REDIS() { docker exec nearslot-redis redis-cli -a "$RP" --no-auth-warning "$@" 2>/dev/null | tail -1; }
 
 echo "== 0. 健康检查 =="
 HEALTH=$(curl -s "$BASE/actuator/health" | json "d.get('status')")
@@ -138,6 +140,21 @@ MINE=$(curl -s "$B/blogs/mine?page=1&size=10" -H "$H")
 ck "我的笔记 200" "$(echo "$MINE" | json "d.get('code')")" "200"
 FEED=$(curl -s "$B/feed?page=1&size=10" -H "$H")
 ck "关注流 200" "$(echo "$FEED" | json "d.get('code')")" "200"
+
+echo "== H. 发帖 Feed 写扩散单 pipeline（ZADD+EXPIRE 一次提交） =="
+# 造一条已完成订单（1001 用户）+ 关注关系（1002 关注 1001），发帖后检查 1002 收件箱。
+ORDER_ID=$((4000000000000000000 + $(date +%s%3N)))
+MYSQL "INSERT INTO nearslot.user_follow (id,user_id,follow_user_id) VALUES ($((ORDER_ID + 1)),1002,1001) ON DUPLICATE KEY UPDATE follow_user_id=VALUES(follow_user_id); INSERT INTO nearslot.appointment_order (id,user_id,slot_id,shop_id,service_staff_id,status,amount_cent) VALUES ($ORDER_ID,1001,3001,1,1,4,19900);" >/dev/null
+REDIS DEL "nearslot:feed:1002" "nearslot:followers:1001" >/dev/null
+BLOG_ID=$(curl -s -X POST "$B/blogs" -H "$H" -H "Content-Type: application/json" \
+  -d "{\"orderId\":$ORDER_ID,\"title\":\"perf-feed\",\"content\":\"pipeline verify\"}" \
+  | json "d.get('data') if d.get('code')==200 else ''")
+ck "已完成订单发帖成功" "$([ -n "$BLOG_ID" ] && echo yes || echo no)" "yes"
+ck "粉丝收件箱写入 1 条（pipeline ZADD）" "$(REDIS ZCARD nearslot:feed:1002)" "1"
+TTL=$(REDIS TTL nearslot:feed:1002)
+ck "收件箱 TTL 已设置（pipeline EXPIRE）" "$([ "${TTL:-0}" -gt 0 ] && echo yes || echo no)" "yes"
+MYSQL "DELETE FROM nearslot.blog WHERE id=$BLOG_ID; DELETE FROM nearslot.appointment_order WHERE id=$ORDER_ID; DELETE FROM nearslot.user_follow WHERE user_id=1002 AND follow_user_id=1001; UPDATE nearslot.user_social_stat SET blog_count=GREATEST(blog_count-1,0) WHERE user_id=1001;" >/dev/null
+REDIS DEL "nearslot:feed:1002" "nearslot:followers:1001" >/dev/null
 
 echo "=========="; echo "PASS=$pass FAIL=$fail"
 if [ "$fail" -gt 0 ]; then exit 1; fi
