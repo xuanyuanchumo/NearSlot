@@ -100,6 +100,38 @@ class ShopServiceTest {
     }
 
     @Test
+    @DisplayName("queryById: L1/L2 未命中时 loader 回源 DB 并回写布隆（BL-PERF-01 附近批量读穿共用该 key）")
+    @SuppressWarnings("unchecked")
+    void queryByIdLoaderGoesToDb() {
+        when(bloomFilter.mightContain(anyString(), anyString())).thenReturn(false);
+        when(cacheManager.get(anyString(), any(), any(Function.class), anyLong()))
+            .thenAnswer(inv -> ((Function<String, Shop>) inv.getArgument(2)).apply(inv.getArgument(0)));
+        when(shopMapper.selectById(SHOP_ID)).thenReturn(shop(SHOP_ID));
+
+        assertEquals(SHOP_ID, service.queryById(SHOP_ID).getId());
+        verify(shopMapper).selectById(SHOP_ID);
+        verify(bloomFilter).put("shop", String.valueOf(SHOP_ID));
+    }
+
+    @Test
+    @DisplayName("addGeo/removeGeo: 建店写 GEO、删店清 GEO（BL-PERF-01 外部索引同生命周期）")
+    @SuppressWarnings("unchecked")
+    void addAndRemoveGeo() {
+        var redis = mock(org.springframework.data.redis.core.StringRedisTemplate.class);
+        var geo = mock(org.springframework.data.redis.core.GeoOperations.class);
+        when(redis.opsForGeo()).thenReturn(geo);
+        var s = new ShopService(shopMapper, cacheManager, bloomFilter, redis,
+            mock(TechnicianMapper.class), new org.nearslot.shop.config.ShopProperties());
+
+        s.addGeo(SHOP_ID, 120.15, 30.28);
+        s.removeGeo(SHOP_ID);
+        s.removeGeo(null);
+
+        verify(geo).add(anyString(), any(org.springframework.data.geo.Point.class), eq(String.valueOf(SHOP_ID)));
+        verify(geo, times(1)).remove(anyString(), eq(String.valueOf(SHOP_ID)));
+    }
+
+    @Test
     @DisplayName("page: 走 MP Page，返回统一 PageResult 结构")
     void pageUsesMpPagination() {
         com.baomidou.mybatisplus.extension.plugins.pagination.Page<Shop> p =
@@ -131,5 +163,42 @@ class ShopServiceTest {
         verify(shopMapper).selectPage(argThat(page ->
             ((com.baomidou.mybatisplus.extension.plugins.pagination.Page<?>) page).getSize() == 50),
             any());
+    }
+
+    @Test
+    @DisplayName("searchNearby: 多店批量读穿（BL-PERF-01）：只发 1 次 selectBatchIds，不再 N+1 selectById")
+    @SuppressWarnings("unchecked")
+    void searchNearbyBatchesShopLookup() {
+        var redis = mock(org.springframework.data.redis.core.StringRedisTemplate.class);
+        var props = new org.nearslot.shop.config.ShopProperties();
+        var geoService = new ShopService(shopMapper, cacheManager, bloomFilter, redis,
+            mock(TechnicianMapper.class), props);
+        // 版本探测 + GEO 返回 3 个 member
+        when(redis.execute(any(org.springframework.data.redis.core.RedisCallback.class))).thenAnswer(inv -> {
+            java.util.Properties p = new java.util.Properties();
+            p.setProperty("redis_version", "7.2.4");
+            return p;
+        });
+        when(redis.execute(any(org.springframework.data.redis.core.script.RedisScript.class), anyList(), any(Object[].class)))
+            .thenReturn(List.of("5001", "5002", "5003"));
+        // getAll 直通 batchLoader（验证只做一次批量回源，且保持 GEO 距离顺序）
+        when(cacheManager.getAll(anyCollection(), eq(Shop.class), any(), anyLong())).thenAnswer(inv -> {
+            java.util.Collection<String> keys = inv.getArgument(0);
+            java.util.function.Function<java.util.Collection<String>, java.util.Map<String, Shop>> loader = inv.getArgument(2);
+            java.util.Map<String, Shop> out = new java.util.HashMap<>();
+            java.util.List<Long> missingIds = new java.util.ArrayList<>();
+            for (String key : keys) missingIds.add(Long.valueOf(key.substring(key.lastIndexOf(':') + 1)));
+            when(shopMapper.selectBatchIds(missingIds)).thenReturn(List.of(shop(5003L), shop(5001L), shop(5002L)));
+            out.putAll(loader.apply(keys));
+            return out;
+        });
+
+        var shops = geoService.searchNearby(120.15, 30.28, 5.0);
+
+        assertEquals(List.of(5001L, 5002L, 5003L), shops.stream().map(Shop::getId).toList(),
+            "输出必须保持 GEO 距离顺序");
+        verify(shopMapper, times(1)).selectBatchIds(anyCollection());
+        verify(shopMapper, never()).selectById(any());
+        verify(cacheManager, times(1)).getAll(anyCollection(), eq(Shop.class), any(), anyLong());
     }
 }

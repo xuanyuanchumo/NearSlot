@@ -87,6 +87,8 @@ public class ShopAdminService {
         requireShopOwner(id);
         requireExists(id, shopMapper.selectById(id));
         shopMapper.deleteById(id);
+        // BL-PERF-01：同步清理 GEO 成员，避免 nearby 批量读穿时仍命中已删除店铺的 member
+        shopService.removeGeo(id);
         afterChange(id);
     }
 
