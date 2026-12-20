@@ -112,11 +112,19 @@ public class AppointmentService {
     private java.util.List<org.nearslot.appointment.dto.AppointmentView> enrich(
             java.util.List<AppointmentOrder> orders) {
         if (orders == null || orders.isEmpty()) return java.util.List.of();
-        java.util.Map<Long, TimeSlot> slots = new java.util.HashMap<>();
+        // BL-PERF-01：原实现逐订单 selectById 查 TimeSlot（N+1 DB 往返）。
+        // 改为一次 selectBatchIds 批量取回，缺失的时段按 null 处理（与原语义一致）。
+        java.util.Set<Long> slotIds = new java.util.LinkedHashSet<>();
         for (AppointmentOrder o : orders) {
-            if (o.getSlotId() != null && !slots.containsKey(o.getSlotId())) {
-                TimeSlot s = timeSlotMapper.selectById(o.getSlotId());
-                if (s != null) slots.put(o.getSlotId(), s);
+            if (o.getSlotId() != null) slotIds.add(o.getSlotId());
+        }
+        java.util.Map<Long, TimeSlot> slots = new java.util.HashMap<>();
+        if (!slotIds.isEmpty()) {
+            java.util.List<TimeSlot> found = timeSlotMapper.selectBatchIds(slotIds);
+            if (found != null) {
+                for (TimeSlot s : found) {
+                    if (s != null && s.getId() != null) slots.put(s.getId(), s);
+                }
             }
         }
         return orders.stream().map(o -> {
