@@ -40,20 +40,21 @@ public class RefreshTokenInterceptor implements AsyncHandlerInterceptor {
         }
         long start = System.currentTimeMillis();
         try {
-            // 第 1 级：JWT 合法性
-            Long userId = tokenService.parseUserId(token);
+            // BL-PERF-01：一次验签解析全部声明（原实现 parseUserId/versionOf/roleOf/shopIdOf
+            // 各解析一次 JWT，同一请求 4 次 HMAC 验签 + JSON 反序列化）。解析失败抛 UNAUTHORIZED，
+            // 由下方 catch 统一标记 no-session。
+            TokenService.AuthClaims claims = tokenService.verifyAndParse(token);
             // 第 2 级：版本一致性（改密/踢出后旧 AT 立即失效）
-            long version = tokenService.versionOf(token);
-            if (!tokenService.versionMatches(userId, version)) {
+            if (!tokenService.versionMatches(claims.userId(), claims.version())) {
                 // 标记原因供 LoginInterceptor 精确响应（api/design.md $4 要求区分）
                 request.setAttribute("nearslot.auth.reason", "superseded");
-                log.info("凭证已被顶替（版本不一致）userId={}", userId);
+                log.info("凭证已被顶替（版本不一致）userId={}", claims.userId());
                 return true;
             }
-            UserHolder.set(userId);
+            UserHolder.set(claims.userId());
             // 多租户上下文：角色 + 归属店铺（供管理端鉴权与数据隔离）
-            UserHolder.setRole(tokenService.roleOf(token));
-            UserHolder.setShopId(tokenService.shopIdOf(token));
+            UserHolder.setRole(claims.role());
+            UserHolder.setShopId(claims.shopId());
         } catch (org.nearslot.common.exception.BaseException e) {
             // BL-FE-05：AT 过期与其它非法凭证必须区分——
             // token-expired 可由前端静默刷新续期；no-session 才直接登出。
