@@ -79,6 +79,8 @@ class PointServiceTest {
     @Test
     @DisplayName("deductPoints: 余额不足 -> 40001，不写流水")
     void deductInsufficient() {
+        // BL-POINT-01：CAS 条件更新返回 0（余额不足），随后读回余额用于报错
+        when(pointsMapper.update(isNull(), any())).thenReturn(0);
         when(pointsMapper.selectById(1001L)).thenReturn(account(3));
 
         BaseException ex = assertThrows(BaseException.class,
@@ -91,25 +93,45 @@ class PointServiceTest {
     @Test
     @DisplayName("deductPoints: 余额充足 -> 扣减并记录负流水")
     void deductWorks() {
+        when(pointsMapper.update(isNull(), any())).thenReturn(1);
+        // CAS 成功后读回更新后的余额（模拟 DB 已扣减）
         when(pointsMapper.selectById(1001L)).thenReturn(account(20));
 
         int bal = service.deductPoints(1001L, 5, "ORDER", 9001L, "抵扣");
 
-        assertEquals(15, bal);
-        verify(logMapper).insert(argThat((PointsLog l) -> l.getChangeAmount() == -5));
+        assertEquals(20, bal, "读回的余额即流水 balance_after");
+        verify(logMapper).insert(argThat((PointsLog l) ->
+            l.getChangeAmount() == -5 && l.getBalanceAfter() == 20));
     }
 
     @Test
     @DisplayName("deductPoints: 重复扣减（唯一键冲突）-> 幂等返回原余额")
     void deductIdempotent() {
-        when(pointsMapper.selectById(1001L)).thenReturn(account(20));
+        when(pointsMapper.update(isNull(), any())).thenReturn(1);
+        when(pointsMapper.selectById(1001L)).thenReturn(account(15));
         when(logMapper.insert(any(PointsLog.class)))
             .thenThrow(new DuplicateKeyException("uk_points_once"));
 
-        int bal = service.deductPoints(1001L, 5, "ORDER", 9001L, "抵扣");
+        // BL-POINT-01：重复扣减抛异常触发事务回滚（CAS 扣减与流水一起回滚），不再假幂等
+        assertThrows(BaseException.class,
+            () -> service.deductPoints(1001L, 5, "ORDER", 9001L, "抵扣"));
+        verify(pointsMapper).update(isNull(), any());
+    }
 
-        assertEquals(20, bal, "重复扣减不得改变余额");
-        verify(pointsMapper, never()).update(any(), any());
+    @Test
+    @DisplayName("BL-POINT-01：CAS 条件更新必须用 balance >= amount 守卫（防并发透支）")
+    void deductUsesCasGuard() {
+        when(pointsMapper.update(isNull(), any())).thenReturn(1);
+        when(pointsMapper.selectById(1001L)).thenReturn(account(15));
+
+        service.deductPoints(1001L, 5, "ORDER", 9001L, "抵扣");
+
+        var captor = org.mockito.ArgumentCaptor.forClass(
+            com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper.class);
+        verify(pointsMapper).update(isNull(), captor.capture());
+        String sqlSegment = captor.getValue().getSqlSegment();
+        assertTrue(sqlSegment.contains("balance >="),
+            "扣减必须带 balance >= amount 的 CAS 守卫，实际：" + sqlSegment);
     }
 
     @Test

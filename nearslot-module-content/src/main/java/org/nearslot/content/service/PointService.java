@@ -80,13 +80,24 @@ public class PointService {
             throw new BaseException(BaseCode.BAD_REQUEST, "积分数量必须为正");
         }
         ensureAccount(userId);
-        UserPoints acc = pointsMapper.selectById(userId);
-        int balance = (acc == null || acc.getBalance() == null) ? 0 : acc.getBalance();
-        if (balance < amount) {
+        // BL-POINT-01：先做 CAS 条件更新（WHERE balance >= amount），只有拿到锁且余额充足
+        // 的那一笔能成功。修复此前「先读余额→判断→无条件 setSql 扣减」在并发下把余额扣成
+        // 负数、流水 balance_after 与账户不一致的资金账本缺陷。
+        int moved = pointsMapper.update(null,
+            new com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<UserPoints>()
+                .eq("user_id", userId)
+                .ge("balance", amount)
+                .setSql("balance = balance - " + amount));
+        if (moved == 0) {
+            // 区分「余额不足」与「账户不存在」：给前端可读的余额信息
+            UserPoints acc = pointsMapper.selectById(userId);
+            int balance = (acc == null || acc.getBalance() == null) ? 0 : acc.getBalance();
             throw new BaseException(BaseCode.BAD_REQUEST,
                 "积分不足：当前 " + balance + "，需要 " + amount);
         }
-        int balanceAfter = balance - amount;
+        // CAS 成功后读回最新余额（同一事务内可见本次更新），写流水保证 balance_after 与账户一致
+        UserPoints after = pointsMapper.selectById(userId);
+        int balanceAfter = (after == null || after.getBalance() == null) ? 0 : after.getBalance();
         PointsLog entry = new PointsLog();
         entry.setId(IdGenerator.nextId());
         entry.setUserId(userId);
@@ -98,12 +109,10 @@ public class PointService {
         try {
             logMapper.insert(entry);
         } catch (DuplicateKeyException e) {
-            return balance;   // 重复扣减：幂等返回
+            // 重复扣减（唯一键冲突）：CAS 已扣减，需回滚本次扣减（补偿），否则会重复扣钱。
+            // 由于本方法带 @Transactional，抛异常让整笔回滚是最安全的做法。
+            throw new BaseException(BaseCode.BAD_REQUEST, "该业务积分已扣减，请勿重复提交");
         }
-        pointsMapper.update(null,
-            new com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<UserPoints>()
-                .eq("user_id", userId)
-                .setSql("balance = balance - " + amount));
         return balanceAfter;
     }
 
