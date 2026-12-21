@@ -44,4 +44,37 @@ class JacksonConfigTest {
         var v = mapper.readValue("{\"t\":\"2026-11-18T10:00:00\"}", Map.class);
         assertEquals("2026-11-18T10:00:00", v.get("t"));
     }
+
+    /** 缓存回读用 POJO（模拟 Shop 继承 BaseEntity 的 LocalDateTime 字段）。 */
+    public static class CachedPojo {
+        public long id;
+        public LocalDateTime createdAt;
+        public LocalDateTime updatedAt;
+    }
+
+    @Test
+    @DisplayName("BL-PERF-01: LocalDateTime 序列化→反序列化往返对称（修复缓存回读 50001）")
+    void localDateTimeRoundTrip() throws Exception {
+        LocalDateTime created = LocalDateTime.of(2026, 12, 19, 6, 11, 40);
+        CachedPojo p = new CachedPojo();
+        p.id = 5001L;
+        p.createdAt = created;
+        p.updatedAt = created.plusSeconds(3);
+        String json = mapper.writeValueAsString(p);
+        // 输出仍带业务时区 offset（F-009 契约不变）
+        assertTrue(json.contains("2026-12-19T06:11:40+08:00"), json);
+        CachedPojo back = mapper.readValue(json, CachedPojo.class);
+        assertEquals(5001L, back.id);
+        assertEquals(created, back.createdAt, "带 offset 输出必须能读回同一墙钟时刻");
+        assertEquals(created.plusSeconds(3), back.updatedAt);
+    }
+
+    @Test
+    @DisplayName("BL-PERF-01: 带 offset 的其他时区时间按 Asia/Shanghai 归一为本地值")
+    void deserializeOffsetNormalizesToBusinessZone() throws Exception {
+        var v = mapper.readValue("{\"t\":\"2026-11-18T10:00:00Z\"}", Map.class);
+        assertEquals("2026-11-18T10:00:00Z", v.get("t"));
+        CachedPojo p = mapper.readValue("{\"createdAt\":\"2026-11-18T02:00:00Z\"}", CachedPojo.class);
+        assertEquals(LocalDateTime.of(2026, 11, 18, 10, 0, 0), p.createdAt);
+    }
 }
