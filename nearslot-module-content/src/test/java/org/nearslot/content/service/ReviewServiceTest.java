@@ -262,16 +262,29 @@ class ReviewServiceTest {
     @Test
     @DisplayName("statOfTechnician: 均分按有效评价计算")
     void statAggregates() {
-        AppointmentReview a = new AppointmentReview();
-        a.setRating(5);
-        AppointmentReview b = new AppointmentReview();
-        b.setRating(4);
-        when(reviewMapper.selectList(any())).thenReturn(java.util.List.of(a, b));
+        // BL-STAT-01：聚合下推 DB，mock selectMaps 返回 COUNT/AVG 标量行
+        java.util.Map<String, Object> row = new java.util.LinkedHashMap<>();
+        row.put("cnt", 2L);
+        row.put("avg_rating", 4.5);
+        when(reviewMapper.selectMaps(any())).thenReturn(java.util.List.of(row));
 
         var stat = service.statOfTechnician(2L);
 
         assertEquals(2, stat.get("count"));
         assertEquals(4.5, stat.get("avg"));
+        verify(reviewMapper).selectMaps(any());
+        verify(reviewMapper, never()).selectList(any());
+    }
+
+    @Test
+    @DisplayName("BL-STAT-01：无评价时返回 count=0/avg=0，不 NPE")
+    void statEmpty() {
+        when(reviewMapper.selectMaps(any())).thenReturn(java.util.List.of());
+
+        var stat = service.statOfTechnician(2L);
+
+        assertEquals(0, stat.get("count"));
+        assertEquals(0.0, stat.get("avg"));
     }
 
     // ---------- BL-REVIEW-05：评价内容与商家回复的敏感词闸 ----------

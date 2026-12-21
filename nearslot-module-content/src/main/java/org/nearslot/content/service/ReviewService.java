@@ -196,19 +196,39 @@ public class ReviewService {
 
     /** 技师评分概况（均分与条数来自评价表，避免依赖 technician 冗余列做二次统计）。 */
     public Map<String, Object> statOfTechnician(Long technicianId) {
-        List<AppointmentReview> all = reviewMapper.selectList(
+        // BL-STAT-01：原实现把该技师全部有效评价拉回 Java 再 stream 求均值，
+        // 内存随评价数线性增长，违反已落地的「聚合下推」规范（ADR-035 / performance/guide.md）。
+        // 现改为一次 SELECT COUNT(*), AVG(rating)，只返回两个标量。
+        // 使用 selectMaps + 字符串列名（纯单测无 lambda 缓存也可运行）。
+        List<Map<String, Object>> agg = reviewMapper.selectMaps(
             new com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<AppointmentReview>()
+                .select("COUNT(*) AS cnt", "AVG(rating) AS avg_rating")
                 .eq("technician_id", technicianId)
                 .eq("status", 1));
+        int count = 0;
+        double avg = 0.0;
+        if (agg != null && !agg.isEmpty() && agg.get(0) != null) {
+            Map<String, Object> row = agg.get(0);
+            // 保持与旧实现 all.size() 相同的 int 契约（前端按数字处理，且评价数不会超 int）
+            count = (int) toLong(row.get("cnt"));
+            avg = toDouble(row.get("avg_rating"));
+        }
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("technicianId", String.valueOf(technicianId));
-        m.put("count", all.size());
-        m.put("avg", all.isEmpty() ? 0.0
-            : Math.round(all.stream().mapToInt(AppointmentReview::getRating).average().orElse(0) * 100) / 100.0);
+        m.put("count", count);
+        m.put("avg", count == 0 ? 0.0 : Math.round(avg * 100) / 100.0);
         return m;
     }
 
     // ---------- 内部 ----------
+
+    private static long toLong(Object v) {
+        return v instanceof Number n ? n.longValue() : 0L;
+    }
+
+    private static double toDouble(Object v) {
+        return v instanceof Number n ? n.doubleValue() : 0.0;
+    }
 
     private void validateRating(int rating) {
         if (rating < props.getRatingMin() || rating > props.getRatingMax()) {
