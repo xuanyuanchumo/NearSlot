@@ -48,6 +48,15 @@ public class AuthProperties {
     /** 登录验证码有效期（秒）。 */
     private long loginCodeTtlSeconds = 300L;
 
+    /**
+     * 同一手机号下发验证码的最小间隔（秒）——BL-AUTH-03 短信轰炸防护。
+     * 默认 60s，与验证码 TTL 同量级；设置 0 可关闭间隔限制（仅测试环境）。
+     */
+    private long codeSendIntervalSeconds = 60L;
+
+    /** 同一手机号每 {@link #codeSendIntervalSeconds} 窗口内的最大下发次数。 */
+    private int codeSendMaxPerWindow = 1;
+
     /** JWT 密钥最小字节数（安全下限，低于此值拒绝启动）。 */
     private int minSecretBytes = 32;
 }
