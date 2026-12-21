@@ -175,4 +175,59 @@ class AgentControllerTest {
         assertThrows(org.nearslot.common.exception.BaseException.class,
             () -> controller.confirm(Map.of()));
     }
+
+    @Test
+    @DisplayName("BL-AI-03：approved=false 拒绝 -> 令牌作废但不规划、不执行")
+    void confirmRejectedDoesNotExecute() {
+        when(tokenService.consumeAndGet(1001L, "tok")).thenReturn("取消我的预约");
+
+        var res = controller.confirm(Map.of("confirmId", "tok", "approved", "false"));
+        var data = (java.util.Map<?, ?>) res.getData();
+
+        assertEquals(false, data.get("executed"), "拒绝时 executed 必须为 false");
+        assertEquals(false, data.get("approved"));
+        verify(tokenService).consumeAndGet(1001L, "tok");
+        verify(planner, never()).plan(anyString());
+        verify(planner, never()).execute(any(), anyLong(), anyString());
+    }
+
+    @Test
+    @DisplayName("BL-AI-03：approved=true 批准 -> 规划并执行，返回 steps 与 executed=true")
+    void confirmApprovedExecutes() {
+        when(tokenService.consumeAndGet(1001L, "tok")).thenReturn("取消我的预约");
+        var step = new TwoPhasePlanner.PlanStep(1, "queryMyAppointments", "查询");
+        when(planner.plan("取消我的预约")).thenReturn(new TwoPhasePlanner.Plan(List.of(step)));
+        when(planner.execute(eq(step), eq(1001L), eq("取消我的预约"))).thenReturn("您有 1 条预约");
+
+        var res = controller.confirm(Map.of("confirmId", "tok", "approved", "true"));
+        var data = (java.util.Map<?, ?>) res.getData();
+
+        assertEquals(true, data.get("executed"));
+        assertEquals(true, data.get("approved"));
+        assertTrue(((java.util.List<?>) data.get("steps")).size() == 1);
+        verify(planner).execute(step, 1001L, "取消我的预约");
+    }
+
+    @Test
+    @DisplayName("BL-AI-03：缺省 approved（旧调用方只带 confirmToken）按批准处理，保持向后兼容")
+    void confirmLegacyPayloadDefaultsToApproved() {
+        when(tokenService.consumeAndGet(1001L, "tok")).thenReturn("查看我的预约");
+        when(planner.plan("查看我的预约")).thenReturn(new TwoPhasePlanner.Plan(List.of()));
+
+        var res = controller.confirm(Map.of("confirmToken", "tok"));
+        var data = (java.util.Map<?, ?>) res.getData();
+
+        assertEquals(true, data.get("executed"));
+        verify(planner).plan("查看我的预约");
+    }
+
+    @Test
+    @DisplayName("BL-AI-03：已消费/过期的令牌 -> 401，不执行")
+    void confirmExpiredTokenRejected() {
+        when(tokenService.consumeAndGet(1001L, "stale")).thenReturn(null);
+
+        assertThrows(org.nearslot.common.exception.BaseException.class,
+            () -> controller.confirm(Map.of("confirmId", "stale", "approved", "true")));
+        verify(planner, never()).plan(anyString());
+    }
 }

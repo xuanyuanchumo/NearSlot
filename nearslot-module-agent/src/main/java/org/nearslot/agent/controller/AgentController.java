@@ -11,12 +11,11 @@ import org.nearslot.agent.sse.SseEvent;
 import org.nearslot.common.Result;
 import org.nearslot.common.enums.BaseCode;
 import org.nearslot.common.exception.BaseException;
-import org.nearslot.common.exception.BaseException;
 import org.nearslot.common.context.UserHolder;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.*;
-import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
@@ -27,6 +26,11 @@ import java.util.concurrent.atomic.AtomicLong;
  * 流程：闸口判定 -> BLOCK 直接 error / CONFIRM 下发 confirm / ALLOW 进 PLAN -> progress
  * 当前为可运行骨架：不接真实 LLM（Phase 3 后续接 Spring AI ChatClient），
  * 但闸口、计划、事件契约已全部生效且有测试覆盖。
+ *
+ * BL-AI-03（2026-12-20）：二次确认的**拒绝语义**必须真实生效——
+ * 此前 /confirm 完全忽略前端传入的 approved 字段，用户点「拒绝」仍会执行被挂起指令，
+ * 属于安全语义反转。现约定：approved=false 时只作废令牌、绝不规划/执行，并返回
+ * executed=false 让前端明确区分「已拒绝」与「已执行」。
  */
 @Slf4j
 @Tag(name = "AI 助手", description = "自然语言预约/查询（FR-5.1/5.2）")
@@ -40,14 +44,6 @@ public class AgentController {
     private final TwoPhasePlanner planner;
     /** 确认令牌 TTL 外置到 `nearslot.agent.confirm-token-ttl-seconds`。 */
     private final org.nearslot.agent.config.AgentProperties agentProperties;
-
-    /** 对话执行线程池：SSE 事件必须在 emitter 返回、异步上下文建立之后再发。 */
-    private final java.util.concurrent.ExecutorService sseExecutor =
-        java.util.concurrent.Executors.newCachedThreadPool(r -> {
-            Thread t = new Thread(r, "agent-sse");
-            t.setDaemon(true);
-            return t;
-        });
 
     @Operation(summary = "流式对话", description = "SSE：meta/plan/progress/confirm/error 五类事件（BL-AI-02 契约对齐）")
     @PostMapping(value = "/chat", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
@@ -155,21 +151,34 @@ public class AgentController {
         String token = body == null ? null
             : (body.get("confirmId") != null && !body.get("confirmId").isBlank()
                 ? body.get("confirmId") : body.get("confirmToken"));
+        // BL-AI-03：拒绝语义。此前完全不读 approved —— 前端点「拒绝」仍会执行被挂起指令。
+        // 约定：approved=false → 令牌作废（一次性，防止之后被重放），不规划、不执行；
+        //       缺省视为 true（兼容只带 confirmToken 的旧调用方/测试）。
+        boolean approved = body == null || !"false".equalsIgnoreCase(String.valueOf(body.get("approved")));
         // 评审 D-002：此前只 consume 令牌返回 true，从不执行任何操作——
         // 用户点"确认"后什么也没发生，属于功能性断链。
         String instruction = confirmTokenService.consumeAndGet(userId, token);
         if (instruction == null) {
             throw new BaseException(BaseCode.UNAUTHORIZED, "确认令牌无效或已过期");
         }
+        if (!approved) {
+            log.info("用户拒绝敏感操作，令牌已作废不执行 userId={}", userId);
+            return Result.ok(java.util.Map.of(
+                "executed", false,
+                "approved", false,
+                "instruction", instruction,
+                "steps", List.of()));
+        }
         // 用与 /chat 完全相同的规划+执行链路，保证确认后行为一致
         TwoPhasePlanner.Plan plan = planner.plan(instruction);
-        java.util.List<String> results = new java.util.ArrayList<>();
+        List<String> results = new ArrayList<>();
         for (TwoPhasePlanner.PlanStep step : plan.steps()) {
             results.add(step.tool() + ": " + planner.execute(step, userId, instruction));
         }
         log.info("确认操作已执行 userId={} steps={}", userId, results.size());
         return Result.ok(java.util.Map.of(
             "executed", true,
+            "approved", true,
             "instruction", instruction,
             "steps", results));
     }
