@@ -166,18 +166,24 @@ public class AppointmentService {
 
         BookResult rb = luaService.rollback(userId, o.getSlotId(), o.getServiceStaffId(),
             startTs, endTs, orderId, traceId, 1, capacity);
-        // 回补结果同样入对账日志（成功/失败都记，便于三方互证）
-        reconcileService.writeBestEffort(orderId, LogType.RESTORE, rb.success(),
-            rb.getBeforeQty(), rb.getDeductQty(), rb.getAfterQty(), traceId,
-            rb.success() ? "cancel rollback" : "cancel rollback failed code=" + rb.getCode());
-        log.info("cancel ok userId={} orderId={} traceId={} rollbackSuccess={}",
-            userId, orderId, traceId, rb.success());
+        // BL-ROLLBACK-01：幂等命中（该订单已回补过）时不重复记对账、不重复触发候补提升
+        if (rb.isDuplicated()) {
+            log.info("cancel 回补幂等命中（已回补过），跳过重复处理 orderId={} traceId={}",
+                orderId, traceId);
+        } else {
+            // 回补结果同样入对账日志（成功/失败都记，便于三方互证）
+            reconcileService.writeBestEffort(orderId, LogType.RESTORE, rb.success(),
+                rb.getBeforeQty(), rb.getDeductQty(), rb.getAfterQty(), traceId,
+                rb.success() ? "cancel rollback" : "cancel rollback failed code=" + rb.getCode());
+            log.info("cancel ok userId={} orderId={} traceId={} rollbackSuccess={}",
+                userId, orderId, traceId, rb.success());
+        }
 
         // FR-6.1：取消后作废核销码，防止"钱退了还能到店核销"
         voucherService.voidForOrder(orderId);
 
-        // FR-3.2 余量回流：取消后异步提升队首候补（不阻塞取消端点）
-        if (rb.success()) {
+        // FR-3.2 余量回流：取消后异步提升队首候补（不阻塞取消端点）；幂等命中不重复提升
+        if (rb.success() && !rb.isDuplicated()) {
             eventPublisher.publishEvent(new SlotOpenedEvent(o.getSlotId()));
         }
     }

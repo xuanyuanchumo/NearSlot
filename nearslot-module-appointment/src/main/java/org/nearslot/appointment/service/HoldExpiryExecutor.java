@@ -57,7 +57,12 @@ public class HoldExpiryExecutor {
 
         fresh.setStatus(OrderStatus.CANCELLED.getCode());
         orderMapper.updateById(fresh);
-        log.info("Hold 超时回补成功 orderId={} logType={}", fresh.getId(), LogType.RESTORE.getCode());
-        eventPublisher.publishEvent(new SlotOpenedEvent(fresh.getSlotId()));
+        if (r.isDuplicated()) {
+            // BL-ROLLBACK-01：幂等命中（回补已由 cancel 或其它路径完成），不重复触发候补提升
+            log.info("Hold 超时回补幂等命中 orderId={}（已回补过），不重复提升候补", fresh.getId());
+        } else {
+            log.info("Hold 超时回补成功 orderId={} logType={}", fresh.getId(), LogType.RESTORE.getCode());
+            eventPublisher.publishEvent(new SlotOpenedEvent(fresh.getSlotId()));
+        }
     }
 }
