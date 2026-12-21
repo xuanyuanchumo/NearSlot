@@ -218,6 +218,14 @@ class BlogServiceTest {
     }
 
     @Test
+    @DisplayName("BL-AUTH-02：mine 在未登录（userId=null）时 401，不返回空页假成功")
+    void mineRejectsAnonymous() {
+        BaseException ex = assertThrows(BaseException.class, () -> service.mine(null, 1, 10));
+        assertEquals(BaseCode.UNAUTHORIZED, ex.getCode());
+        verify(blogMapper, never()).selectPage(any(), any());
+    }
+
+    @Test
     @DisplayName("unlike: 取消点赞 -> 计数 -1（GREATEST 防负）")
     void unlikeWorks() {
         when(blogMapper.selectById(7001L)).thenReturn(sampleBlog());

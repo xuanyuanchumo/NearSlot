@@ -12,6 +12,7 @@ import org.nearslot.content.config.ReviewProperties;
 import org.nearslot.content.entity.AppointmentReview;
 import org.nearslot.content.mapper.AppointmentReviewMapper;
 import org.nearslot.framework.id.IdGenerator;
+import org.nearslot.framework.security.SensitiveWordFilter;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -33,6 +34,8 @@ import java.util.Map;
  * 2. **一单一评由唯一键兜底**：应用层先查再插在并发下会双写，这里靠 uk_review_order；
  * 3. **评分聚合走契约**（{@link TechnicianRatingUpdater}）：content 不碰 technician 表；
  * 4. **时限**：超过 `nearslot.review.window-days` 天不允许再评（防"考古式"刷分）。
+ * 5. **敏感词闸**（BL-REVIEW-05 / BL-CONTENT-03）：评价正文与商家回复都属于 UGC，
+ *    发布前过 {@link SensitiveWordFilter}，命中即 40001 拒绝并留痕（不做静默截断）。
  */
 @Slf4j
 @Service
@@ -45,6 +48,12 @@ public class ReviewService {
     private final ReviewProperties props;
     /** 站内通知（BL-OPS-02）：商家回复后通知评价人（BL-REVIEW-04）。 */
     private final NotifyService notifyService;
+    /**
+     * 敏感词闸（BL-REVIEW-05）：与 blog.publish / comment.add / report.detail 同一套 DFA 词库。
+     * 此前 backlog 声明「review 内容三处发布闸已接入」，但 ReviewService 从未注入本 Bean，
+     * 评价正文与商家回复实际可发布任意敏感词（本轮审计发现并补齐）。
+     */
+    private final SensitiveWordFilter sensitiveWordFilter;
 
     /** 提交评价。 */
     @Transactional(rollbackFor = Exception.class)
@@ -55,6 +64,12 @@ public class ReviewService {
         if (text.length() > props.getMaxContentLength()) {
             throw new BaseException(BaseCode.BAD_REQUEST,
                 "评价不能超过 " + props.getMaxContentLength() + " 字");
+        }
+        // BL-REVIEW-05：评价正文过敏感词闸（命中即拒 + 命中词留痕日志；不做静默截断）
+        List<String> hits = sensitiveWordFilter.findHits(text);
+        if (!hits.isEmpty()) {
+            log.warn("评价提交命中敏感词 userId={} orderId={} hits={}", userId, orderId, hits);
+            throw new BaseException(BaseCode.BAD_REQUEST, "评价内容包含违规词汇，请修改后重试");
         }
         String img = normalizeImages(images);
 
@@ -101,6 +116,12 @@ public class ReviewService {
         if (reply.length() > props.getMaxReplyLength()) {
             throw new BaseException(BaseCode.BAD_REQUEST,
                 "回复不能超过 " + props.getMaxReplyLength() + " 字");
+        }
+        // BL-REVIEW-05：商家回复同样是面向公众的 UGC，过敏感词闸
+        List<String> replyHits = sensitiveWordFilter.findHits(reply);
+        if (!replyHits.isEmpty()) {
+            log.warn("商家回复命中敏感词 reviewId={} operatorId={} hits={}", reviewId, operatorId, replyHits);
+            throw new BaseException(BaseCode.BAD_REQUEST, "回复内容包含违规词汇，请修改后重试");
         }
         boolean platform = "PLATFORM".equals(role);
         boolean merchantOfShop = "MERCHANT".equals(role)
@@ -164,6 +185,10 @@ public class ReviewService {
 
     /** 我的评价。 */
     public PageResult<Map<String, Object>> mine(Long userId, long page, long size) {
+        // BL-AUTH-02：私有列表必须有登录态（拦截器已拦 401，这里做服务层兜底）
+        if (userId == null) {
+            throw new BaseException(BaseCode.UNAUTHORIZED, "请先登录");
+        }
         return pageQuery(new com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<AppointmentReview>()
             .eq("user_id", userId)
             .orderByDesc("id"), userId, page, size);

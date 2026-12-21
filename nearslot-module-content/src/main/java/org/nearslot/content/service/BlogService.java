@@ -228,6 +228,11 @@ public class BlogService {
 
     /** 我的笔记。 */
     public PageResult<Map<String, Object>> mine(Long userId, long page, long size) {
+        // BL-AUTH-02：私有列表必须有登录态（拦截器已拦 401，这里再做服务层兜底，
+        // 防止未来有人绕过拦截器直接调用时把 null 当条件查出空页/误数据）。
+        if (userId == null) {
+            throw new BaseException(BaseCode.UNAUTHORIZED, "请先登录");
+        }
         var q = com.baomidou.mybatisplus.core.toolkit.Wrappers.<Blog>lambdaQuery()
             .eq(Blog::getUserId, userId)
             .orderByDesc(Blog::getId);
