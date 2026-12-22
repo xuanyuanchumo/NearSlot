@@ -140,15 +140,14 @@ class HoldTimeoutTaskTest {
     }
 
     @Test
-    @DisplayName("消费者: 回补失败 -> 订单保持 PENDING（可被下一轮重试），不置 CANCELLED")
-    void consumerKeepsPendingWhenRollbackFails() {
+    @DisplayName("消费者: 回补失败 -> 异常上抛给延迟队列触发重投；订单保持 PENDING")
+    void consumerPropagatesFailureWhenRollbackFails() {
         Consumer<Object> consumer = startAndCaptureConsumer();
         when(orderMapper.selectById(1001L)).thenReturn(order(1001L, OrderStatus.PENDING.getCode(), 2001L));
-        when(timeSlotMapper.selectById(2001L)).thenReturn(slot());
-        when(luaService.rollback(anyLong(), anyLong(), anyLong(), anyLong(), anyLong(), anyLong(),
-            anyLong(), anyInt(), anyInt())).thenReturn(luaResult(10004));
+        doThrow(new IllegalStateException("回补失败 code=10004")).when(expiryExecutor).expireOne(any());
 
-        assertDoesNotThrow(() -> consumer.accept("1001"));
+        // BL-MQ-01：回调内不得吞异常，否则队列框架误判成功、不重投也不进死信
+        assertThrows(IllegalStateException.class, () -> consumer.accept("1001"));
 
         // 关键：状态没被改，否则它再也不会被兜底扫描捞到
         verify(orderMapper, never()).updateById(any(AppointmentOrder.class));
@@ -156,11 +155,11 @@ class HoldTimeoutTaskTest {
     }
 
     @Test
-    @DisplayName("消费者: payload 非数字 -> 异常被吞，不触碰 DB")
-    void consumerSwallowsBadPayload() {
+    @DisplayName("消费者: payload 非数字 -> 异常上抛给队列（重试耗尽进死信），不触碰 DB")
+    void consumerBadPayloadPropagates() {
         Consumer<Object> consumer = startAndCaptureConsumer();
 
-        assertDoesNotThrow(() -> consumer.accept("not-a-number"));
+        assertThrows(NumberFormatException.class, () -> consumer.accept("not-a-number"));
 
         verify(orderMapper, never()).selectById(anyLong());
     }
