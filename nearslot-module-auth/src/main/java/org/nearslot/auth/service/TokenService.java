@@ -122,6 +122,10 @@ public class TokenService {
             String sub = Jwts.parser().verifyWith(jwtKey).build()
                 .parseSignedClaims(token).getPayload().getSubject();
             return Long.valueOf(sub);
+        } catch (io.jsonwebtoken.ExpiredJwtException e) {
+            // BL-FE-05：区分「AT 过期」与「其它非法凭证」——过期是可被 RT 静默续期的，
+            // 前端据此走刷新而不是直接登出。此前一律 40101/no-session，导致刷新分支不可达。
+            throw new BaseException(BaseCode.TOKEN_EXPIRED);
         } catch (RuntimeException e) {
             throw new BaseException(BaseCode.UNAUTHORIZED);
         }

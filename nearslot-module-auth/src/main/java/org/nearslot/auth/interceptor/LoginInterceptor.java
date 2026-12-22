@@ -45,7 +45,13 @@ public class LoginInterceptor implements HandlerInterceptor {
 
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
+        // 公开只读端点：匿名可浏览；但若请求携带了凭证（可能已过期），仍需回写失败原因，
+        // 供前端对「已登录会话的私有写操作/刷新后重放」准确区分 token-expired 与 no-session。
         if ("GET".equalsIgnoreCase(request.getMethod()) && isPublicGet(request)) {
+            Object reason = request.getAttribute("nearslot.auth.reason");
+            if (UserHolder.get() == null && reason != null) {
+                response.setHeader("X-Auth-Reason", String.valueOf(reason));
+            }
             return true;
         }
         if (UserHolder.get() == null) {

@@ -88,8 +88,24 @@ class RefreshTokenInterceptorTest {
         var resp = new MockHttpServletResponse();
 
         assertTrue(interceptor.preHandle(req, resp, new Object()));
-        assertEquals("no-session", resp.getHeader("X-Auth-Reason"));
+        // BL-FE-05：reason 改为 request attribute 传递，由 LoginInterceptor 统一写响应头
+        assertEquals("no-session", req.getAttribute("nearslot.auth.reason"));
         assertNull(UserHolder.get());
+    }
+
+    @Test
+    @DisplayName("BL-FE-05: AT 过期 -> 标记 token-expired（前端据此走静默刷新）")
+    void expiredTokenMarksTokenExpired() throws Exception {
+        var req = new MockHttpServletRequest();
+        req.addHeader("authorization", "Bearer expired-token");
+        when(tokenService.parseUserId("expired-token"))
+            .thenThrow(new org.nearslot.common.exception.BaseException(
+                org.nearslot.common.enums.BaseCode.TOKEN_EXPIRED));
+
+        assertTrue(interceptor.preHandle(req, new MockHttpServletResponse(), new Object()));
+
+        assertEquals("token-expired", req.getAttribute("nearslot.auth.reason"));
+        assertNull(UserHolder.get(), "过期凭证不得装配上下文");
     }
 
     @Test

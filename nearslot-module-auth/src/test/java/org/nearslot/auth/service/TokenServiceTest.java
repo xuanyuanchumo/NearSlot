@@ -53,6 +53,28 @@ class TokenServiceTest {
     }
 
     @Test
+    @DisplayName("BL-FE-05: 过期 AT -> TOKEN_EXPIRED（区别于普通非法凭证，供前端静默刷新）")
+    void parseExpiredTokenReturnsTokenExpired() {
+        String expired = Jwts.builder().subject("1001")
+            .claim("userId", 1001L).claim("role", "CONSUMER").claim("version", 1)
+            .issuedAt(new Date(System.currentTimeMillis() - 120_000))
+            .expiration(new Date(System.currentTimeMillis() - 60_000))
+            .signWith(KEY).compact();
+
+        BaseException ex = assertThrows(BaseException.class, () -> service.parseUserId(expired));
+
+        assertEquals(BaseCode.TOKEN_EXPIRED, ex.getCode(), "过期必须返回 40103 而不是 40101");
+    }
+
+    @Test
+    @DisplayName("BL-FE-05: 签名非法的 token -> 仍是 UNAUTHORIZED（不误导前端去刷新）")
+    void parseTamperedTokenReturnsUnauthorized() {
+        BaseException ex = assertThrows(BaseException.class,
+            () -> service.parseUserId("not.a.jwt"));
+        assertEquals(BaseCode.UNAUTHORIZED, ex.getCode());
+    }
+
+    @Test
     @DisplayName("roleOf: 从 JWT 取角色")
     void roleOf() {
         assertEquals("MERCHANT", service.roleOf(token(1001L, "MERCHANT", 1)));

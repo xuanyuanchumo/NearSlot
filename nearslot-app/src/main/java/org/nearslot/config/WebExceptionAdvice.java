@@ -51,9 +51,11 @@ public class WebExceptionAdvice {
         switch (segment) {
             case 401 -> {
                 response.setStatus(HttpStatus.UNAUTHORIZED.value());
-                // 精确原因由 controller/interceptor 决定；此处只给兜底值
+                // 精确原因由 controller/interceptor 决定；此处只给兜底值。
+                // BL-FE-05：TOKEN_EXPIRED 必须下发 token-expired，否则前端无法进入静默刷新分支。
                 if (response.getHeader("X-Auth-Reason") == null) {
-                    response.setHeader("X-Auth-Reason", "no-session");
+                    response.setHeader("X-Auth-Reason",
+                        code == BaseCode.TOKEN_EXPIRED.getCode() ? "token-expired" : "no-session");
                 }
             }
             case 403 -> response.setStatus(HttpStatus.FORBIDDEN.value());
