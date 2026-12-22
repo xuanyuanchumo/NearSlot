@@ -57,7 +57,7 @@ class TechRankServiceTest {
         ZSetOperations.TypedTuple<String> t2 = mock(ZSetOperations.TypedTuple.class);
         when(t2.getValue()).thenReturn("2002");
         when(t2.getScore()).thenReturn(3.0);
-        when(zsetOps.reverseRangeWithScores(anyString(), eq(0L), eq(9L)))
+        when(zsetOps.reverseRangeWithScores(anyString(), eq(0L), eq(29L)))
             .thenReturn(new LinkedHashSet<>(java.util.List.of(t1, t2)));
 
         var rows = service.top(1L, date, 10);
@@ -81,5 +81,68 @@ class TechRankServiceTest {
     void recordDeal_nullSafe() {
         service.recordDeal(null, 2001L, LocalDate.now());
         verify(zsetOps, never()).incrementScore(anyString(), anyString(), anyDouble());
+    }
+
+    @Test
+    @DisplayName("BL-RANK-01：同分按数值 ID 升序稳定排序（999 排在 1002 之前）")
+    void top_tiesBrokenByNumericId() {
+        LocalDate date = LocalDate.of(2026, 11, 17);
+        ZSetOperations.TypedTuple<String> t1002 = mock(ZSetOperations.TypedTuple.class);
+        when(t1002.getValue()).thenReturn("1002");
+        when(t1002.getScore()).thenReturn(5.0);
+        ZSetOperations.TypedTuple<String> t999 = mock(ZSetOperations.TypedTuple.class);
+        when(t999.getValue()).thenReturn("999");
+        when(t999.getScore()).thenReturn(5.0);
+        ZSetOperations.TypedTuple<String> t2001 = mock(ZSetOperations.TypedTuple.class);
+        when(t2001.getValue()).thenReturn("2001");
+        when(t2001.getScore()).thenReturn(3.0);
+        // 模拟 Redis 字典序返回：1002 < 2001 < 999
+        when(zsetOps.reverseRangeWithScores(anyString(), eq(0L), eq(29L)))
+            .thenReturn(new LinkedHashSet<>(java.util.List.of(t1002, t2001, t999)));
+
+        var rows = service.top(1L, date, 10);
+
+        assertEquals(java.util.List.of("999", "1002", "2001"),
+            rows.stream().map(r -> r.get("serviceStaffId")).toList());
+        assertEquals(java.util.List.of(1, 2, 3),
+            rows.stream().map(r -> r.get("rank")).toList());
+    }
+
+    @Test
+    @DisplayName("BL-RANK-01：非数字脏成员不抛异常，排在最后")
+    void top_invalidMemberSafe() {
+        LocalDate date = LocalDate.of(2026, 11, 17);
+        ZSetOperations.TypedTuple<String> bad = mock(ZSetOperations.TypedTuple.class);
+        when(bad.getValue()).thenReturn("x-bad");
+        when(bad.getScore()).thenReturn(5.0);
+        ZSetOperations.TypedTuple<String> ok = mock(ZSetOperations.TypedTuple.class);
+        when(ok.getValue()).thenReturn("1001");
+        when(ok.getScore()).thenReturn(5.0);
+        when(zsetOps.reverseRangeWithScores(anyString(), eq(0L), eq(29L)))
+            .thenReturn(new LinkedHashSet<>(java.util.List.of(bad, ok)));
+
+        var rows = service.top(1L, date, 10);
+        assertEquals("1001", rows.get(0).get("serviceStaffId"));
+        assertEquals(2, rows.size());
+    }
+
+    @Test
+    @DisplayName("BL-RANK-01：limit 截断按重排后的前 N 返回")
+    void top_respectsLimitAfterResort() {
+        LocalDate date = LocalDate.of(2026, 11, 17);
+        var tuples = new java.util.ArrayList<ZSetOperations.TypedTuple<String>>();
+        for (String id : java.util.List.of("1002", "999", "1001")) {
+            ZSetOperations.TypedTuple<String> t = mock(ZSetOperations.TypedTuple.class);
+            when(t.getValue()).thenReturn(id);
+            when(t.getScore()).thenReturn(5.0);
+            tuples.add(t);
+        }
+        when(zsetOps.reverseRangeWithScores(anyString(), eq(0L), eq(21L)))
+            .thenReturn(new LinkedHashSet<>(tuples));
+
+        var rows = service.top(1L, date, 2);
+        assertEquals(2, rows.size());
+        assertEquals(java.util.List.of("999", "1001"),
+            rows.stream().map(r -> r.get("serviceStaffId")).toList());
     }
 }

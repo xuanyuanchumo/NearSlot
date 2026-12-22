@@ -63,9 +63,36 @@ public class PaymentConfirmTx {
                 .eq("status", OrderStatus.PENDING.getCode())
                 .set("status", OrderStatus.CONFIRMED.getCode()));
         if (moved == 0) {
-            // 读到的快照是 PENDING，但更新时状态已变（取消/超时回收抢先）：按幂等应答
-            log.warn("支付确认 CAS 失败（状态已被并发修改）orderId={} payNo={}", orderId, payNo);
-            return PaymentService.PayResult.IDEMPOTENT;
+            // 读到的快照是 PENDING，但更新时状态已变（取消/超时回收抢先）：
+            // 不能一律按 IDEMPOTENT 应答（否则钱已付却既没确认也没退款）。
+            // 重新读取最新状态分流：已取消 → 退款语义；已确认/已完成 → 幂等；其它 → 状态异常。
+            AppointmentOrder latest = orderMapper.selectById(orderId);
+            int latestStatus = latest == null ? -1 : latest.getStatus();
+            if (latestStatus == OrderStatus.CANCELLED.getCode()) {
+                // 竞态：本回调拿到锁后、CAS 前订单刚被取消（钱已付但资源已释放）。
+                // 在事务内完成 CANCELLED→REFUNDED 的条件迁移并记退款对账，语义与
+                // PaymentService 的已取消分支一致；CAS 未命中说明被并发处理，不重复记对账。
+                int toRefund = orderMapper.update(null,
+                    new com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<AppointmentOrder>()
+                        .eq("id", orderId)
+                        .eq("status", OrderStatus.CANCELLED.getCode())
+                        .set("status", OrderStatus.REFUNDED.getCode()));
+                if (toRefund > 0) {
+                    reconcileService.writeBestEffort(orderId, LogType.RESTORE, true,
+                        0, 0, 0, IdGenerator.nextId(),
+                        "paid after cancelled (tx race), refund needed payNo=" + payNo);
+                }
+                log.warn("支付确认 CAS 失败：订单已取消并转退款 orderId={} payNo={}", orderId, payNo);
+                return PaymentService.PayResult.NEED_REFUND;
+            }
+            if (latestStatus == OrderStatus.CONFIRMED.getCode()
+                || latestStatus == OrderStatus.DONE.getCode()) {
+                log.info("支付确认 CAS 失败：订单已被并发确认，幂等应答 orderId={} payNo={}", orderId, payNo);
+                return PaymentService.PayResult.IDEMPOTENT;
+            }
+            log.error("支付确认 CAS 失败且订单状态异常 orderId={} payNo={} status={}",
+                orderId, payNo, latestStatus);
+            throw new BaseException(BaseCode.INTERNAL_ERROR, "订单状态异常: " + latestStatus);
         }
 
         // 清掉 Hold 过期时间（已支付不再需要超时回收）

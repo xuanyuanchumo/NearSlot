@@ -29,6 +29,8 @@ import java.util.concurrent.TimeUnit;
 public class TechRankService {
 
     /** 榜单 TTL 由 `nearslot.appointment.tech-rank-ttl-days` 决定。 */
+    /** BL-RANK-01：为同分重排多取的缓冲位（Redis 单次最多取 100）。 */
+    private static final int TIE_BUFFER = 20;
 
     private final StringRedisTemplate redis;
     /** 榜单 TTL 外置到 `nearslot.appointment.tech-rank-ttl-days`。 */
@@ -43,16 +45,29 @@ public class TechRankService {
         log.debug("技师榜 +1 shopId={} techId={} date={}", shopId, technicianId, date);
     }
 
-    /** 查询某日 Top N（按成交数倒序）。 */
+    /** 查询某日 Top N（按成交数倒序；同分按技师数值 ID 升序，保证排名确定可复现）。 */
     public List<Map<String, Object>> top(Long shopId, LocalDate date, int limit) {
         String key = rankKey(shopId, date);
         int n = Math.max(1, Math.min(limit, 100));
         Set<org.springframework.data.redis.core.ZSetOperations.TypedTuple<String>> tuples =
-            redis.opsForZSet().reverseRangeWithScores(key, 0, n - 1L);
+            redis.opsForZSet().reverseRangeWithScores(key, 0, Math.min(n + TIE_BUFFER, 100) - 1L);
         List<Map<String, Object>> out = new ArrayList<>();
         if (tuples == null) return out;
+        // BL-RANK-01：ZSet 同分时按 member 字典序排列（"1002" 会排在 "999" 之前），
+        // 与数值 ID 语义无关。Redis 端多取一个缓冲位，再在内存里稳定排序：
+        // 成交数降序 → 数值 ID 升序。对「同分人数不超过 1 个缓冲位」的场景，截断边界确定。
+        int fetch = Math.min(n + TIE_BUFFER, 100);
+        var sorted = new ArrayList<>(tuples);
+        sorted.sort((a, b) -> {
+            double sa = a.getScore() == null ? 0 : a.getScore();
+            double sb = b.getScore() == null ? 0 : b.getScore();
+            int byScore = Double.compare(sb, sa);
+            if (byScore != 0) return byScore;
+            return Long.compare(parseId(a.getValue()), parseId(b.getValue()));
+        });
         int rank = 1;
-        for (var t : tuples) {
+        for (var t : sorted) {
+            if (out.size() >= n) break;
             Map<String, Object> row = new java.util.LinkedHashMap<>();
             row.put("rank", rank++);
             row.put("serviceStaffId", t.getValue());
@@ -60,6 +75,16 @@ public class TechRankService {
             out.add(row);
         }
         return out;
+    }
+
+    /** 数值 ID 解析；非数字脏成员排到最后（Long.MAX_VALUE）而不抛异常。 */
+    private long parseId(String member) {
+        if (member == null) return Long.MAX_VALUE;
+        try {
+            return Long.parseLong(member);
+        } catch (NumberFormatException e) {
+            return Long.MAX_VALUE;
+        }
     }
 
     private String rankKey(Long shopId, LocalDate date) {

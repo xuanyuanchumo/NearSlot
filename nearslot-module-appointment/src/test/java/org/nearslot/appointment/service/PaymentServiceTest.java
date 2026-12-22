@@ -180,14 +180,41 @@ class PaymentServiceTest {
     }
 
     @Test
-    @DisplayName("PENDING 但 CAS 未命中（被并发改状态）-> IDEMPOTENT，不签发核销码")
+    @DisplayName("PENDING 但 CAS 未命中且已被并发确认 -> IDEMPOTENT，不签发核销码")
     void pendingButCasMiss_isIdempotent() {
-        when(orderMapper.selectById(1001L)).thenReturn(order(OrderStatus.PENDING.getCode()));
+        AppointmentOrder pending = order(OrderStatus.PENDING.getCode());
+        AppointmentOrder confirmed = order(OrderStatus.CONFIRMED.getCode());
+        when(orderMapper.selectById(1001L)).thenReturn(pending, confirmed);
         when(orderMapper.update(isNull(), any())).thenReturn(0);
 
         assertEquals(PaymentService.PayResult.IDEMPOTENT, paymentService.onPaid(1001L, "PAY005"));
         verify(voucherService, never()).issueForOrder(any());
         verify(techRankService, never()).recordDeal(anyLong(), any(), any());
+    }
+
+    @Test
+    @DisplayName("PENDING 但 CAS 未命中且订单已被并发取消 -> NEED_REFUND 并记退款对账（钱已付不能静默幂等）")
+    void pendingButCasMissCancelled_needsRefund() {
+        AppointmentOrder pending = order(OrderStatus.PENDING.getCode());
+        AppointmentOrder cancelled = order(OrderStatus.CANCELLED.getCode());
+        when(orderMapper.selectById(1001L)).thenReturn(pending, cancelled);
+        // 第一次 update 是 CONFIRMED CAS（0 行），第二次是 CANCELLED→REFUNDED（1 行）
+        when(orderMapper.update(isNull(), any())).thenReturn(0, 1);
+
+        assertEquals(PaymentService.PayResult.NEED_REFUND, paymentService.onPaid(1001L, "PAY008"));
+        verify(voucherService, never()).issueForOrder(any());
+        verify(reconcileService).writeBestEffort(eq(1001L), eq(LogType.RESTORE), eq(true),
+            eq(0), eq(0), eq(0), anyLong(), contains("refund needed"));
+    }
+
+    @Test
+    @DisplayName("PENDING 但 CAS 未命中且状态异常（订单消失）-> 抛 50001，不伪装成幂等成功")
+    void pendingButCasMissUnknownStatus_throws() {
+        when(orderMapper.selectById(1001L)).thenReturn(order(OrderStatus.PENDING.getCode()), (AppointmentOrder) null);
+        when(orderMapper.update(isNull(), any())).thenReturn(0);
+
+        BaseException ex = assertThrows(BaseException.class, () -> paymentService.onPaid(1001L, "PAY009"));
+        assertEquals(BaseCode.INTERNAL_ERROR, ex.getCode());
     }
 
     @Test

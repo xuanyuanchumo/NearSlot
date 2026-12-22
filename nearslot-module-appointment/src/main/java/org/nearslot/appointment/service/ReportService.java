@@ -29,18 +29,27 @@ public class ReportService {
 
     private final AppointmentOrderMapper orderMapper;
 
-    /** 经营概览：今日/本周订单数与收入、各状态分布。 */
+    /**
+     * 经营概览：今日/近 7 日订单数、支付成功收入与近 7 日状态分布。
+     *
+     * 口径（BL-OPS-03 统一，与 dailyTrend 对齐）：
+     * - 时间窗口统一为 [今天-6 天 00:00, 次日 00:00)（近 7 日），今日与本周指标同源；
+     * - todayOrders / weekOrders 统计窗口内**全部状态**的下单量（下单口径）；
+     * - todayRevenueCent / weekRevenueCent 仅统计 CONFIRMED(2)+DONE(4)（支付成功口径）；
+     * - statusDistribution 同样限定近 7 日窗口（此前为全量历史，与订单/收入口径不一致）。
+     */
     public Map<String, Object> summary(Long shopId, boolean allShops) {
         Map<String, Object> out = new LinkedHashMap<>();
         LocalDate today = LocalDate.now();
         LocalDateTime dayStart = today.atStartOfDay();
         LocalDateTime weekStart = today.minusDays(6).atStartOfDay();
+        LocalDateTime weekEnd = today.plusDays(1).atStartOfDay();
 
-        out.put("todayOrders", countOrders(shopId, allShops, dayStart, null, null));
-        out.put("weekOrders", countOrders(shopId, allShops, weekStart, null, null));
-        out.put("todayRevenueCent", sumRevenue(shopId, allShops, dayStart, null));
-        out.put("weekRevenueCent", sumRevenue(shopId, allShops, weekStart, null));
-        out.put("statusDistribution", statusDistribution(shopId, allShops));
+        out.put("todayOrders", countOrders(shopId, allShops, dayStart, weekEnd, null));
+        out.put("weekOrders", countOrders(shopId, allShops, weekStart, weekEnd, null));
+        out.put("todayRevenueCent", sumRevenue(shopId, allShops, dayStart, weekEnd));
+        out.put("weekRevenueCent", sumRevenue(shopId, allShops, weekStart, weekEnd));
+        out.put("statusDistribution", statusDistribution(shopId, allShops, weekStart, weekEnd));
         return out;
     }
 
@@ -100,19 +109,21 @@ public class ReportService {
         return n == null ? 0 : n.longValue();
     }
 
-    /** 各状态订单分布（状态码 -> 条数）。 */
-    private Map<String, Long> statusDistribution(Long shopId, boolean allShops) {
+    /** 各状态订单分布（状态码 -> 条数），限定与订单/收入相同的时间窗口。 */
+    private Map<String, Long> statusDistribution(Long shopId, boolean allShops,
+                                                 LocalDateTime from, LocalDateTime to) {
         QueryWrapper<AppointmentOrder> q = new QueryWrapper<AppointmentOrder>()
             .select("status", "COUNT(*) AS cnt")
             .groupBy("status");
-        if (!allShops && shopId != null) {
-            q.eq("shop_id", shopId);
-        }
+        applyRange(q, shopId, allShops, from, to, null);
         Map<String, Long> dist = new LinkedHashMap<>();
-        for (var row : orderMapper.selectMaps(q)) {
+        List<Map<String, Object>> rows = orderMapper.selectMaps(q);
+        if (rows == null) return dist;
+        for (var row : rows) {
+            if (row == null) continue;
             Number s = (Number) row.get("status");
             Number c = (Number) row.getOrDefault("cnt", 0);
-            if (s != null) dist.put(String.valueOf(s.intValue()), c.longValue());
+            if (s != null) dist.put(String.valueOf(s.intValue()), c == null ? 0L : c.longValue());
         }
         return dist;
     }

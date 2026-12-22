@@ -102,4 +102,43 @@ class ReportServiceTest {
         var dist = (Map<?, ?>) out.get("statusDistribution");
         assertEquals(3L, ((Number) dist.get("4")).longValue());
     }
+
+    @Test
+    @DisplayName("BL-OPS-03：statusDistribution 必须限定近 7 日窗口（与订单/收入口径一致）")
+    void statusDistributionIsWindowed() {
+        when(mapper.selectCount(any())).thenReturn(0L);
+        when(mapper.selectMaps(any())).thenReturn(List.of());
+        service.summary(1L, false);
+        var captor = org.mockito.ArgumentCaptor.forClass(QueryWrapper.class);
+        verify(mapper, atLeastOnce()).selectMaps(captor.capture());
+        // select("status", "COUNT(*) AS cnt") 被 MyBatis-Plus 以占位符形式写入 sqlSelect，
+        // 真实 SQL 由 customSqlSegment（WHERE/GROUP BY）决定：groupBy("status") 必出现。
+        var statusQuery = captor.getAllValues().stream()
+            .filter(w -> w.getSqlSelect() != null && w.getSqlSelect().contains("AS cnt"))
+            .findFirst().orElseThrow();
+        String seg = statusQuery.getCustomSqlSegment();
+        assertTrue(seg.contains("GROUP BY status"), "必须是按状态聚合，实际：" + seg);
+        assertTrue(seg.contains("created_at"), "状态分布必须带时间范围条件，实际：" + seg);
+        assertTrue(seg.contains("shop_id"), "商家视角必须带店铺过滤");
+    }
+
+    @Test
+    @DisplayName("BL-OPS-03：todayOrders/weekOrders 为窗口内全状态下单量，收入仅 2/4")
+    void orderCountsAndRevenueHaveDistinctDefinitions() {
+        when(mapper.selectCount(any())).thenReturn(0L);
+        when(mapper.selectMaps(any())).thenReturn(List.of());
+        service.summary(null, true);
+        var captor = org.mockito.ArgumentCaptor.forClass(QueryWrapper.class);
+        verify(mapper, times(2)).selectCount(captor.capture());
+        for (QueryWrapper<?> countQuery : captor.getAllValues()) {
+            assertFalse(countQuery.getCustomSqlSegment().contains("status"),
+                "订单数口径统计全状态下单量，不应过滤 status：" + countQuery.getCustomSqlSegment());
+        }
+        var mapsCaptor = org.mockito.ArgumentCaptor.forClass(QueryWrapper.class);
+        verify(mapper, atLeastOnce()).selectMaps(mapsCaptor.capture());
+        long revenueQueries = mapsCaptor.getAllValues().stream()
+            .filter(w -> w.getSqlSelect() != null && w.getSqlSelect().contains("SUM(amount_cent)"))
+            .count();
+        assertEquals(2, revenueQueries, "今日/近 7 日收入各一次聚合");
+    }
 }
