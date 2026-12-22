@@ -56,6 +56,9 @@ Thumbs.db
 
 # --- 观测/临时 ---
 /tmp/
+# E2E/构建日志临时目录（AGENTS.md §7：禁用 /tmp，统一工作区内临时目录）
+/_e2e_tmp/
+/_perf_tmp/
 *.tmp
 __pycache__/
 *.pyc
