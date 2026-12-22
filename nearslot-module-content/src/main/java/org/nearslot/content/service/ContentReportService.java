@@ -40,6 +40,8 @@ public class ContentReportService {
     private final org.nearslot.content.mapper.BlogCommentMapper commentMapper;
     private final org.nearslot.content.mapper.AppointmentReviewMapper reviewMapper;
     private final SensitiveWordFilter sensitiveWordFilter;
+    /** 违规评价下架后需同步回滚技师评分聚合（评分必须与有效评价集合一致）。 */
+    private final org.nearslot.common.api.TechnicianRatingUpdater ratingUpdater;
 
     /**
      * 提交举报。
@@ -120,7 +122,14 @@ public class ContentReportService {
         }).toList();
     }
 
-    /** 管理端：处理工单（CAS：只有 PENDING 才能流转，防并发双处理）。 */
+    /**
+     * 管理端：处理工单（CAS：只有 PENDING 才能流转，防并发双处理）。
+     *
+     * 事务闭环（审计修复）：此前先 CAS 改工单状态，再执行目标下架；若下架失败或评价
+     * 下架后未回滚评分，工单已 RESOLVED 却未真正生效 / 技师评分与有效评价不一致。
+     * 现在整体在一个事务内：目标下架或评分回滚任一失败 → 工单流转一并回滚，可重试。
+     */
+    @org.springframework.transaction.annotation.Transactional(rollbackFor = Exception.class)
     public void resolve(Long handledBy, Long reportId, String action) {
         if (!"RESOLVED".equals(action) && !"DISMISSED".equals(action)) {
             throw new BaseException(BaseCode.BAD_REQUEST, "不支持的处置动作");
@@ -152,15 +161,41 @@ public class ContentReportService {
      */
     private void takedownTarget(String targetType, Long targetId) {
         switch (targetType) {
-            case "blog" -> blogMapper.update(null,
-                new com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<org.nearslot.content.entity.Blog>()
-                    .eq("id", targetId).eq("status", 1).set("status", 2));
-            case "comment" -> commentMapper.update(null,
-                new com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<org.nearslot.content.entity.BlogComment>()
-                    .eq("id", targetId).eq("status", 1).set("status", 2));
-            case "review" -> reviewMapper.update(null,
-                new com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<org.nearslot.content.entity.AppointmentReview>()
-                    .eq("id", targetId).eq("status", 1).set("status", 2));
+            case "blog" -> {
+                int affected = blogMapper.update(null,
+                    new com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<org.nearslot.content.entity.Blog>()
+                        .eq("id", targetId).eq("status", 1).set("status", 2));
+                if (affected == 0) {
+                    log.info("举报下架目标 blog 已不可见（幂等收敛）targetId={}", targetId);
+                }
+            }
+            case "comment" -> {
+                int affected = commentMapper.update(null,
+                    new com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<org.nearslot.content.entity.BlogComment>()
+                        .eq("id", targetId).eq("status", 1).set("status", 2));
+                if (affected > 0) {
+                    // 评论计数一致性：有效评论数减 1（与用户删除评论同一口径）
+                    org.nearslot.content.entity.BlogComment c = commentMapper.selectById(targetId);
+                    if (c != null && c.getBlogId() != null) {
+                        blogMapper.update(null,
+                            new com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<org.nearslot.content.entity.Blog>()
+                                .eq("id", c.getBlogId())
+                                .setSql("comments = GREATEST(comments - 1, 0)"));
+                    }
+                }
+            }
+            case "review" -> {
+                // 先读评价取得技师与分值（仅当本次确实把 status 1→2 时才回滚聚合，
+                // 避免作者已自行撤回时重复扣减）。
+                org.nearslot.content.entity.AppointmentReview review = reviewMapper.selectById(targetId);
+                int affected = reviewMapper.update(null,
+                    new com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<org.nearslot.content.entity.AppointmentReview>()
+                        .eq("id", targetId).eq("status", 1).set("status", 2));
+                if (affected > 0 && review != null && review.getTechnicianId() != null
+                    && review.getRating() != null) {
+                    ratingUpdater.revertRating(review.getTechnicianId(), review.getRating());
+                }
+            }
             default -> { /* 不可达：TARGET_TYPES 已约束 */ }
         }
     }

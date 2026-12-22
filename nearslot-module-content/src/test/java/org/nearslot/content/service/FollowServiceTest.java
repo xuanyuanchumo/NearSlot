@@ -138,4 +138,64 @@ class FollowServiceTest {
 
         assertEquals(0, service.statOf(1001L).get("followerCount"));
     }
+
+    @Test
+    @DisplayName("审计修复：空参数 -> 40001（不静默写库）")
+    void followNullArgsRejected() {
+        assertEquals(BaseCode.BAD_REQUEST,
+            assertThrows(BaseException.class, () -> service.follow(null, 2002L, true)).getCode());
+        assertEquals(BaseCode.BAD_REQUEST,
+            assertThrows(BaseException.class, () -> service.follow(1001L, null, true)).getCode());
+        verifyNoInteractions(followMapper);
+    }
+
+    @Test
+    @DisplayName("审计修复：首次关注时统计行不存在 -> 自动 ensureStat 初始化后再增减计数")
+    void followCreatesMissingStats() {
+        when(statMapper.selectById(anyLong())).thenReturn(null);
+        when(followMapper.insert(any(UserFollow.class))).thenReturn(1);
+
+        assertTrue(service.follow(1001L, 2002L, true));
+
+        // 两个用户各初始化一行（1001 一次 + 2002 一次；selectById 首次为 null 才 insert）
+        verify(statMapper, times(2)).insert(any(UserSocialStat.class));
+        verify(statMapper, times(2)).update(isNull(), any());
+    }
+
+    @Test
+    @DisplayName("isFollowing: 缓存未命中回源 DB，命中后回填缓存；未关注返回 false")
+    void isFollowingFallsBackToDb() {
+        when(setOps.isMember(anyString(), anyString())).thenReturn(false);
+        when(followMapper.selectCount(any())).thenReturn(1L);
+        assertTrue(service.isFollowing(1001L, 2002L));
+        verify(setOps).add(anyString(), eq("2002"));
+
+        when(followMapper.selectCount(any())).thenReturn(0L);
+        assertFalse(service.isFollowing(1001L, 2003L));
+    }
+
+    @Test
+    @DisplayName("isFollowing: 任一参数为 null -> false，不访问缓存/DB")
+    void isFollowingNullSafe() {
+        assertFalse(service.isFollowing(null, 2002L));
+        assertFalse(service.isFollowing(1001L, null));
+        verifyNoInteractions(redis, followMapper);
+    }
+
+    @Test
+    @DisplayName("following/followers: 缓存命中直接解析；缓存为空回源关系表")
+    void followingAndFollowersReadCacheOrDb() {
+        when(setOps.members(anyString())).thenReturn(Set.of("2002", "2003"));
+        assertEquals(2, service.following(1001L).size());
+        assertEquals(2, service.followers(1001L).size());
+
+        when(setOps.members(anyString())).thenReturn(Set.of());
+        UserFollow f = new UserFollow();
+        f.setUserId(1001L);
+        f.setFollowUserId(2002L);
+        when(followMapper.selectList(any())).thenReturn(java.util.List.of(f));
+        // following 返回被关注者（followUserId），followers 返回关注者（userId）
+        assertEquals(java.util.List.of(2002L), service.following(1001L));
+        assertEquals(java.util.List.of(1001L), service.followers(2002L));
+    }
 }

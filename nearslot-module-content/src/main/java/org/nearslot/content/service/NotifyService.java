@@ -19,9 +19,8 @@ import java.util.Map;
  * 关注、系统公告）都汇到这里，失败只记日志不抛——通知是展示性旁路，
  * 不允许它拖垮主业务事务。
  *
- * 未读数走 user_notification.unread_count 冗余列（每用户一行最新计数语义：
- * 通知行内的 unread_count 记录的是写入时刻的快照），读取端以 COUNT 查询外的
- * 原子增减维护；禁止 select count(*)（ADR-028 同款约定）。
+ * 未读数是展示性旁路数据：每次读取按 user_id + is_read 走索引做 DB COUNT（只返回标量），
+ * 不把整行拉回 JVM，也不维护容易与真实未读行漂移的冗余计数。
  */
 @Slf4j
 @Service
@@ -76,14 +75,18 @@ public class NotifyService {
         }).toList();
     }
 
-    /** 未读数（走 is_read 索引，COUNT 限定 user_id 单用户，非全表聚合）。 */
+    /**
+     * 未读数（走 user_id + is_read 索引，DB 侧 COUNT 只返回标量）。
+     *
+     * 审计修复：此前实现用 selectList 拉回全部未读行再 size()，未读上千条时
+     * 每次轮询都要把整行数据传输回 JVM，内存与网络随未读数线性放大（违反下推规范）。
+     */
     public long unreadCount(Long userId) {
-        var rows = notificationMapper.selectList(
+        Long count = notificationMapper.selectCount(
             new QueryWrapper<UserNotification>()
-                .select("id")
                 .eq("user_id", userId)
                 .eq("is_read", 0));
-        return rows == null ? 0 : rows.size();
+        return count == null ? 0 : count;
     }
 
     /** 标记一条已读（本人）。 */

@@ -135,7 +135,11 @@ public class BlogService {
     @Transactional(rollbackFor = Exception.class)
     public boolean like(Long userId, Long blogId) {
         Blog blog = blogMapper.selectById(blogId);
-        if (blog == null) throw new BaseException(BaseCode.NOT_FOUND, "笔记不存在");
+        // 审计修复：已下架（status=2）的笔记此前仍可点赞/取消点赞并累加计数；
+        // 与 detail/comment 的「仅 status=1 可交互」保持一致，下架内容只读不可互动。
+        if (blog == null || blog.getStatus() == null || blog.getStatus() != 1) {
+            throw new BaseException(BaseCode.NOT_FOUND, "笔记不存在");
+        }
         // 用 Set 判重而不是查 DB：点赞是高并发读+写混合场景
         Long added = redis.opsForSet().add(LIKE_KEY + blogId, String.valueOf(userId));
         if (added == null || added == 0) {
@@ -164,7 +168,9 @@ public class BlogService {
     @Transactional(rollbackFor = Exception.class)
     public boolean unlike(Long userId, Long blogId) {
         Blog blog = blogMapper.selectById(blogId);
-        if (blog == null) throw new BaseException(BaseCode.NOT_FOUND, "笔记不存在");
+        if (blog == null || blog.getStatus() == null || blog.getStatus() != 1) {
+            throw new BaseException(BaseCode.NOT_FOUND, "笔记不存在");
+        }
         Long removed = redis.opsForSet().remove(LIKE_KEY + blogId, String.valueOf(userId));
         if (removed == null || removed == 0) return false;
         // BL-CONTENT-02：取消点赞同样失效点赞态缓存

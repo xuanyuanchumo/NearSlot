@@ -49,8 +49,10 @@ public class CommentService {
         }
         if (parentId != null) {
             BlogComment parent = commentMapper.selectById(parentId);
-            if (parent == null || !parent.getBlogId().equals(blogId)) {
-                throw new BaseException(BaseCode.BAD_REQUEST, "回复的评论不属于该笔记");
+            // 被回复的评论必须属于同一笔记且仍处于正常态（已删除/被下架的评论不可再被回复）
+            if (parent == null || !parent.getBlogId().equals(blogId)
+                || parent.getStatus() == null || parent.getStatus() != 1) {
+                throw new BaseException(BaseCode.BAD_REQUEST, "回复的评论不属于该笔记或已删除");
             }
         }
         BlogComment c = new BlogComment();

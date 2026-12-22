@@ -118,6 +118,7 @@ class BlogServiceTest {
         Blog b = new Blog();
         b.setId(7001L);
         b.setUserId(2002L);
+        b.setStatus(1);
         when(blogMapper.selectById(7001L)).thenReturn(b);
         when(setOps.add(anyString(), anyString())).thenReturn(1L);
 
@@ -129,11 +130,33 @@ class BlogServiceTest {
     @Test
     @DisplayName("like: 重复点赞 -> 返回 false，不重复计数（幂等）")
     void likeIdempotent() {
-        when(blogMapper.selectById(7001L)).thenReturn(new Blog() {{ setId(7001L); setUserId(2002L); }});
+        Blog b = new Blog();
+        b.setId(7001L);
+        b.setUserId(2002L);
+        b.setStatus(1);
+        when(blogMapper.selectById(7001L)).thenReturn(b);
         when(setOps.add(anyString(), anyString())).thenReturn(0L);
 
         assertFalse(service.like(1001L, 7001L));
 
+        verify(blogMapper, never()).update(any(), any());
+    }
+
+    @Test
+    @DisplayName("审计修复：已下架笔记（status=2）不可点赞也不可取消点赞，不触碰计数")
+    void likeAndUnlikeRejectTakenDownBlog() {
+        Blog b = new Blog();
+        b.setId(7002L);
+        b.setUserId(2002L);
+        b.setStatus(2);
+        when(blogMapper.selectById(7002L)).thenReturn(b);
+
+        assertEquals(BaseCode.NOT_FOUND,
+            assertThrows(BaseException.class, () -> service.like(1001L, 7002L)).getCode());
+        assertEquals(BaseCode.NOT_FOUND,
+            assertThrows(BaseException.class, () -> service.unlike(1001L, 7002L)).getCode());
+        verify(setOps, never()).add(anyString(), anyString());
+        verify(setOps, never()).remove(anyString(), anyString());
         verify(blogMapper, never()).update(any(), any());
     }
 

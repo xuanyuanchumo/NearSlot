@@ -68,4 +68,20 @@ class NotifyServiceTest {
         service.markAllRead(1001L);
         verify(mapper).update(isNull(), any(UpdateWrapper.class));
     }
+
+    @Test
+    @DisplayName("unreadCount: 下推为 DB COUNT 标量，不拉回全部未读行")
+    void unreadCountPushedDown() {
+        when(mapper.selectCount(any())).thenReturn(7L);
+        assertEquals(7L, service.unreadCount(1001L));
+        verify(mapper).selectCount(any());
+        verify(mapper, never()).selectList(any());
+    }
+
+    @Test
+    @DisplayName("unreadCount: mapper 返回 null 时按 0 处理")
+    void unreadCountNullSafe() {
+        when(mapper.selectCount(any())).thenReturn(null);
+        assertEquals(0L, service.unreadCount(1001L));
+    }
 }

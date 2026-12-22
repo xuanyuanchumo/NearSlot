@@ -50,6 +50,7 @@ class TechnicianRatingUpdaterTest {
     @SuppressWarnings("unchecked")
     private Map<String, Object> writtenColumns(Integer avg, Integer count, boolean apply, int score) {
         when(mapper.selectOne(any())).thenReturn(tech(avg, count));
+        when(mapper.update(isNull(), any())).thenReturn(1);
         if (apply) updater.applyRating(2L, score); else updater.revertRating(2L, score);
         var captor = org.mockito.ArgumentCaptor.forClass(UpdateWrapper.class);
         verify(mapper).update(isNull(), captor.capture());
@@ -133,10 +134,53 @@ class TechnicianRatingUpdaterTest {
     }
 
     @Test
-    @DisplayName("技师不存在 -> 不抛异常（不阻断评价提交）")
-    void missingTechnicianIsTolerated() {
+    @DisplayName("BL-REVIEW-06: 技师不存在 -> 抛异常让评价事务回滚（不再静默丢评分）")
+    void missingTechnicianThrows() {
         when(mapper.selectOne(any())).thenReturn(null);
-        assertDoesNotThrow(() -> updater.applyRating(99L, 5));
+        var ex = assertThrows(org.nearslot.common.exception.BaseException.class,
+            () -> updater.applyRating(99L, 5));
+        assertEquals(org.nearslot.common.enums.BaseCode.INTERNAL_ERROR, ex.getCode());
+        verify(mapper, never()).update(any(), any());
+    }
+
+    @Test
+    @DisplayName("BL-REVIEW-06: 撤评时计数已为 0 -> 不写库、不抛异常（记 ERROR 供对账）")
+    void revertWithZeroCountDoesNotWrite() {
+        when(mapper.selectOne(any())).thenReturn(tech(0, 0));
+        assertDoesNotThrow(() -> updater.revertRating(2L, 5));
+        verify(mapper, never()).update(any(), any());
+    }
+
+    @Test
+    @DisplayName("评分越界（0 或 6）→ 40001，不读写聚合")
+    void outOfRangeScoreRejected() {
+        var low = assertThrows(org.nearslot.common.exception.BaseException.class,
+            () -> updater.applyRating(2L, 0));
+        var high = assertThrows(org.nearslot.common.exception.BaseException.class,
+            () -> updater.applyRating(2L, 6));
+        var revert = assertThrows(org.nearslot.common.exception.BaseException.class,
+            () -> updater.revertRating(2L, -1));
+        assertEquals(org.nearslot.common.enums.BaseCode.BAD_REQUEST, low.getCode());
+        assertEquals(org.nearslot.common.enums.BaseCode.BAD_REQUEST, high.getCode());
+        assertEquals(org.nearslot.common.enums.BaseCode.BAD_REQUEST, revert.getCode());
+        verifyNoInteractions(mapper);
+    }
+
+    @Test
+    @DisplayName("写入影响 0 行（技师被并发删除）→ 抛 50001 让评价事务回滚")
+    void zeroAffectedRowsThrows() {
+        when(mapper.selectOne(any())).thenReturn(tech(500, 0));
+        when(mapper.update(isNull(), any())).thenReturn(0);
+        var ex = assertThrows(org.nearslot.common.exception.BaseException.class,
+            () -> updater.applyRating(2L, 5));
+        assertEquals(org.nearslot.common.enums.BaseCode.INTERNAL_ERROR, ex.getCode());
+    }
+
+    @Test
+    @DisplayName("撤评时技师不存在 → 不写库、不抛异常（记 ERROR 供对账）")
+    void revertMissingTechnicianTolerated() {
+        when(mapper.selectOne(any())).thenReturn(null);
+        assertDoesNotThrow(() -> updater.revertRating(2L, 5));
         verify(mapper, never()).update(any(), any());
     }
 }

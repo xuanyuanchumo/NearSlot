@@ -31,6 +31,7 @@ class ContentReportServiceTest {
     private BlogMapper blogMapper;
     private BlogCommentMapper commentMapper;
     private AppointmentReviewMapper reviewMapper;
+    private org.nearslot.common.api.TechnicianRatingUpdater ratingUpdater;
     private ContentReportService service;
 
     @BeforeEach
@@ -39,6 +40,7 @@ class ContentReportServiceTest {
         blogMapper = mock(BlogMapper.class);
         commentMapper = mock(BlogCommentMapper.class);
         reviewMapper = mock(AppointmentReviewMapper.class);
+        ratingUpdater = mock(org.nearslot.common.api.TechnicianRatingUpdater.class);
         // 生产等价：显式加载 classpath 词库（纯单测不执行 @PostConstruct）
         SensitiveWordFilter filter = new SensitiveWordFilter();
         java.lang.reflect.Field path = SensitiveWordFilter.class.getDeclaredField("wordsPath");
@@ -48,7 +50,7 @@ class ContentReportServiceTest {
         init.setAccessible(true);
         init.invoke(filter);
         service = new ContentReportService(reportMapper, blogMapper, commentMapper, reviewMapper,
-            filter);
+            filter, ratingUpdater);
     }
 
     @Test
@@ -145,5 +147,80 @@ class ContentReportServiceTest {
 
         service.resolve(1003L, 9001L, "DISMISSED");
         verify(blogMapper, never()).update(isNull(), any(UpdateWrapper.class));
+    }
+
+    @Test
+    @DisplayName("审计修复：违规评价下架（CAS 1→2 成功）后必须同步回滚技师评分聚合")
+    void resolvedReviewTakedownRevertsRating() {
+        ContentReport r = pendingReport("review", 6001L);
+        when(reportMapper.selectById(9001L)).thenReturn(r);
+        when(reportMapper.update(isNull(), any(UpdateWrapper.class))).thenReturn(1);
+        var review = new org.nearslot.content.entity.AppointmentReview();
+        review.setId(6001L);
+        review.setTechnicianId(2001L);
+        review.setRating(5);
+        review.setStatus(1);
+        when(reviewMapper.selectById(6001L)).thenReturn(review);
+        when(reviewMapper.update(isNull(), any(UpdateWrapper.class))).thenReturn(1);
+
+        service.resolve(1003L, 9001L, "RESOLVED");
+
+        verify(reviewMapper).update(isNull(), any(UpdateWrapper.class));
+        verify(ratingUpdater).revertRating(2001L, 5);
+    }
+
+    @Test
+    @DisplayName("审计修复：评价已被作者先行撤回（CAS 0 行）→ 不重复回滚评分")
+    void alreadyRemovedReviewDoesNotRevertTwice() {
+        ContentReport r = pendingReport("review", 6002L);
+        when(reportMapper.selectById(9001L)).thenReturn(r);
+        when(reportMapper.update(isNull(), any(UpdateWrapper.class))).thenReturn(1);
+        var review = new org.nearslot.content.entity.AppointmentReview();
+        review.setId(6002L);
+        review.setTechnicianId(2001L);
+        review.setRating(4);
+        review.setStatus(2);
+        when(reviewMapper.selectById(6002L)).thenReturn(review);
+        when(reviewMapper.update(isNull(), any(UpdateWrapper.class))).thenReturn(0);
+
+        service.resolve(1003L, 9001L, "RESOLVED");
+
+        verify(ratingUpdater, never()).revertRating(anyLong(), anyInt());
+    }
+
+    @Test
+    @DisplayName("审计修复：评分回滚失败时异常上抛（事务整体回滚，工单保持可重试）")
+    void revertFailurePropagatesForRollback() {
+        ContentReport r = pendingReport("review", 6003L);
+        when(reportMapper.selectById(9001L)).thenReturn(r);
+        when(reportMapper.update(isNull(), any(UpdateWrapper.class))).thenReturn(1);
+        var review = new org.nearslot.content.entity.AppointmentReview();
+        review.setId(6003L);
+        review.setTechnicianId(2001L);
+        review.setRating(3);
+        review.setStatus(1);
+        when(reviewMapper.selectById(6003L)).thenReturn(review);
+        when(reviewMapper.update(isNull(), any(UpdateWrapper.class))).thenReturn(1);
+        doThrow(new IllegalStateException("aggregate failed")).when(ratingUpdater).revertRating(2001L, 3);
+
+        assertThrows(IllegalStateException.class, () -> service.resolve(1003L, 9001L, "RESOLVED"));
+    }
+
+    @Test
+    @DisplayName("审计修复：违规评论下架后同步扣减笔记评论计数")
+    void resolvedCommentTakedownDecrementsCount() {
+        ContentReport r = pendingReport("comment", 7001L);
+        when(reportMapper.selectById(9001L)).thenReturn(r);
+        when(reportMapper.update(isNull(), any(UpdateWrapper.class))).thenReturn(1);
+        var comment = new org.nearslot.content.entity.BlogComment();
+        comment.setId(7001L);
+        comment.setBlogId(5001L);
+        comment.setStatus(1);
+        when(commentMapper.selectById(7001L)).thenReturn(comment);
+        when(commentMapper.update(isNull(), any(UpdateWrapper.class))).thenReturn(1);
+
+        service.resolve(1003L, 9001L, "RESOLVED");
+
+        verify(blogMapper).update(isNull(), any(UpdateWrapper.class));
     }
 }
