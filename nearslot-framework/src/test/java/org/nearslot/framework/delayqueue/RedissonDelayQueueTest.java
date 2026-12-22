@@ -5,8 +5,11 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.redisson.api.RBlockingQueue;
 import org.redisson.api.RDelayedQueue;
+import org.redisson.api.RMapCache;
 import org.redisson.api.RedissonClient;
 
+import java.util.HashMap;
+import java.util.Map;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -29,6 +32,7 @@ class RedissonDelayQueueTest {
     private RedissonClient redisson;
     private RBlockingQueue<Object> blocking;
     private RDelayedQueue<Object> delayed;
+    private RMapCache<String, Integer> attempts;
     private RedissonDelayQueue queue;
 
     @BeforeEach
@@ -37,6 +41,23 @@ class RedissonDelayQueueTest {
         redisson = mock(RedissonClient.class);
         blocking = mock(RBlockingQueue.class);
         delayed = mock(RDelayedQueue.class);
+        attempts = mock(RMapCache.class);
+        // BL-MQ-01：重试计数已改为 Redis RMapCache；测试用内存 Map 模拟其读写语义
+        Map<String, Integer> attemptStore = new java.util.concurrent.ConcurrentHashMap<>();
+        when(attempts.compute(anyString(), any(java.time.Duration.class), any(java.util.function.BiFunction.class)))
+            .thenAnswer(inv -> {
+                String k = inv.getArgument(0);
+                @SuppressWarnings("unchecked")
+                java.util.function.BiFunction<String, Integer, Integer> fn = inv.getArgument(2);
+                synchronized (attemptStore) {
+                    Integer next = fn.apply(k, attemptStore.get(k));
+                    if (next == null) attemptStore.remove(k); else attemptStore.put(k, next);
+                    return next;
+                }
+            });
+        doAnswer(inv -> { attemptStore.remove(inv.getArgument(0)); return null; })
+            .when(attempts).remove(anyString());
+        when(redisson.<String, Integer>getMapCache(anyString())).thenReturn(attempts);
         // 重投次数/退避基数走属性默认值（与改造前一致），测试聚焦队列语义
         queue = new RedissonDelayQueue(redisson,
             new org.nearslot.framework.config.properties.FrameworkProperties());
@@ -46,7 +67,7 @@ class RedissonDelayQueueTest {
     private void stubQueue(String queueName) {
         when(redisson.getBlockingQueue(queueName)).thenReturn(blocking);
         when(redisson.getDelayedQueue(blocking)).thenReturn(delayed);
-        clearInvocations(redisson, blocking, delayed);
+        clearInvocations(redisson, blocking, delayed, attempts);
     }
 
     private static Thread findThread(String name) throws InterruptedException {
@@ -178,5 +199,56 @@ class RedissonDelayQueueTest {
         assertTrue(worker.isInterrupted(), "退出前必须恢复中断位（不吞中断信号）");
         assertEquals(0, handled.get());
         verify(blocking, times(1)).take();
+    }
+
+    @Test
+    @DisplayName("BL-MQ-01：重试计数跨实例共享，第 4 次失败进死信（不再各实例从 1 计数）")
+    void retryCounterIsSharedAcrossInstances() {
+        stubQueue("q-dlq");
+        @SuppressWarnings("unchecked")
+        RBlockingQueue<Object> dlq = mock(RBlockingQueue.class);
+        when(redisson.getBlockingQueue("q-dlq:dlq")).thenReturn(dlq);
+
+        // 两个「实例」共用同一 Redis 计数表（mock 内部按 queueName 共享 store）
+        RedissonDelayQueue instanceA = new RedissonDelayQueue(redisson,
+            new org.nearslot.framework.config.properties.FrameworkProperties());
+        RedissonDelayQueue instanceB = new RedissonDelayQueue(redisson,
+            new org.nearslot.framework.config.properties.FrameworkProperties());
+        var cause = new IllegalStateException("downstream fail");
+
+        // maxRedeliver 默认 3：第 1-3 次退避重投（各实例交替），第 4 次进入 DLQ
+        instanceA.handleFailure("q-dlq", "payload", cause);
+        instanceB.handleFailure("q-dlq", "payload", cause);
+        instanceA.handleFailure("q-dlq", "payload", cause);
+        instanceB.handleFailure("q-dlq", "payload", cause);
+
+        verify(dlq).offer("payload");
+        verify(delayed, times(3)).offer(eq("payload"), anyLong(), eq(TimeUnit.SECONDS));
+    }
+
+    @Test
+    @DisplayName("BL-MQ-01：计数存储失败时仍退回退避重投，不静默丢消息")
+    void counterFailureStillReoffers() {
+        stubQueue("q-counter-fail");
+        when(attempts.compute(anyString(), any(java.time.Duration.class), any(java.util.function.BiFunction.class)))
+            .thenThrow(new IllegalStateException("redis down"));
+        queue.handleFailure("q-counter-fail", "payload", new IllegalStateException("boom"));
+        verify(delayed).offer(eq("payload"), eq(10L), eq(TimeUnit.SECONDS));
+    }
+
+    @Test
+    @DisplayName("BL-MQ-01：死信写入失败时不抛异常且保留计数（不 remove）")
+    void dlqFailureKeepsCounter() {
+        stubQueue("q-dlq-fail");
+        @SuppressWarnings("unchecked")
+        RBlockingQueue<Object> dlq = mock(RBlockingQueue.class);
+        when(redisson.getBlockingQueue("q-dlq-fail:dlq")).thenReturn(dlq);
+        when(dlq.offer(any())).thenThrow(new IllegalStateException("redis down"));
+        var props = new org.nearslot.framework.config.properties.FrameworkProperties();
+        props.setDelayMaxRedeliver(0);
+        RedissonDelayQueue q = new RedissonDelayQueue(redisson, props);
+        assertDoesNotThrow(() -> q.handleFailure("q-dlq-fail", "payload", new IllegalStateException("boom")));
+        verify(attempts, never()).remove(anyString());
+        verify(delayed, never()).offer(any(), anyLong(), any(TimeUnit.class));
     }
 }
