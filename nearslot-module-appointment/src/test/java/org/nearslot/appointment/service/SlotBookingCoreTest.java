@@ -50,7 +50,7 @@ class SlotBookingCoreTest {
         holdTimeoutTask = mock(HoldTimeoutTask.class);
         holdPersistence = mock(HoldPersistence.class);
         core = new SlotBookingCore(luaService, timeSlotMapper, orderMapper, reconcileService,
-            holdTimeoutTask, holdPersistence,
+            holdPersistence,
             new org.nearslot.appointment.config.AppointmentProperties());
     }
 
@@ -176,14 +176,46 @@ class SlotBookingCoreTest {
     }
 
     @Test
-    @DisplayName("book 成功 -> 必须投递 Hold 超时延迟消息（否则余量永不回收）")
-    void bookSchedulesHoldExpiry() {
+    @DisplayName("book 成功 -> 内核不再重复排期（排期由编排层统一负责，避免双重投递）")
+    void bookDoesNotScheduleHoldItself() {
         when(timeSlotMapper.selectById(SLOT_ID)).thenReturn(slot(1, 2));
         when(luaService.book(anyLong(), anyLong(), anyLong(), anyLong(), anyLong(), anyLong(),
             anyLong(), anyInt())).thenReturn(luaResult(200));
 
         core.book(USER_ID, SLOT_ID);
 
-        verify(holdTimeoutTask).scheduleExpire(any(AppointmentOrder.class), eq(600L));
+        verify(holdTimeoutTask, never()).scheduleExpire(any(AppointmentOrder.class), anyLong());
+    }
+
+    @Test
+    @DisplayName("book: 回补本身失败时保留原始异常并附带 suppressed（不掩盖根因）")
+    void rollbackFailureDoesNotMaskRootCause() {
+        when(timeSlotMapper.selectById(SLOT_ID)).thenReturn(slot(1, 3));
+        when(luaService.book(anyLong(), anyLong(), anyLong(), anyLong(), anyLong(), anyLong(),
+            anyLong(), anyInt())).thenReturn(luaResult(200));
+        doThrow(new IllegalStateException("DB down"))
+            .when(holdPersistence).persistHold(anyLong(), any(TimeSlot.class), anyLong());
+        when(luaService.rollback(anyLong(), anyLong(), anyLong(), anyLong(), anyLong(),
+            anyLong(), anyLong(), anyInt(), anyInt())).thenThrow(new IllegalStateException("redis down"));
+
+        IllegalStateException ex = assertThrows(IllegalStateException.class,
+            () -> core.book(USER_ID, SLOT_ID));
+        assertEquals("DB down", ex.getMessage());
+        assertEquals(1, ex.getSuppressed().length);
+    }
+
+    @Test
+    @DisplayName("book: 对账日志写入异常不影响已落单订单（best-effort）")
+    void reconcileFailureDoesNotFailBooking() {
+        when(timeSlotMapper.selectById(SLOT_ID)).thenReturn(slot(1, 3));
+        when(luaService.book(anyLong(), anyLong(), anyLong(), anyLong(), anyLong(), anyLong(),
+            anyLong(), anyInt())).thenReturn(luaResult(200));
+        doThrow(new IllegalStateException("audit db down")).when(reconcileService)
+            .writeBestEffort(anyLong(), any(), anyBoolean(), anyInt(), anyInt(),
+                anyInt(), anyLong(), anyString());
+
+        assertNotNull(core.book(USER_ID, SLOT_ID));
+        verify(luaService, never()).rollback(anyLong(), anyLong(), anyLong(), anyLong(), anyLong(),
+            anyLong(), anyLong(), anyInt(), anyInt());
     }
 }

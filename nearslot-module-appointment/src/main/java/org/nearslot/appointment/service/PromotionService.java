@@ -46,6 +46,8 @@ public class PromotionService {
     private final TimeSlotMapper timeSlotMapper;
     private final UserLevelQuery userLevelQuery;
     private final SlotBookingCore bookingCore;
+    /** Hold 超时消息排期（与 AppointmentService 一致：建单成功后必须排期，否则只能依赖低频兜底）。 */
+    private final HoldTimeoutTask holdTimeoutTask;
     /** 提升跳过上限外置到 `nearslot.appointment.max-promotion-skip`。 */
     private final org.nearslot.appointment.config.AppointmentProperties props;
 
@@ -92,7 +94,15 @@ public class PromotionService {
             Set<String> head = redis.opsForZSet().range(zsetKey, 0, 0);
             if (head == null || head.isEmpty()) return null;
             String userId = head.iterator().next();
-            long uid = Long.parseLong(userId);
+            long uid;
+            try {
+                uid = Long.parseLong(userId);
+            } catch (NumberFormatException e) {
+                // 脏成员（非数字 userId）会让整次提升抛异常并卡死队列：剔除后继续下一位
+                log.warn("候补队列存在非法成员，已剔除 slotId={} member={}", slotId, userId);
+                dropCandidate(zsetKey, setKey, statusKey, userId);
+                continue;
+            }
 
             // 等级重校验：不满足则跳过该候选（出队但不提升）
             if (minLevel > 0 && userLevelQuery.levelOf(uid) < minLevel) {
@@ -108,18 +118,58 @@ public class PromotionService {
                 redis.opsForSet().remove(setKey, userId);
                 redis.opsForHash().put(statusKey, userId, String.valueOf(WaitlistService.STATUS_SUCCESS));
                 redis.expire(statusKey, props.getSubscriptionTtlSeconds(), TimeUnit.SECONDS);
+                // 候补提升产生的订单同样需要 Hold 超时回收（此前遗漏：未支付只能等低频扫描）
+                try {
+                    org.nearslot.appointment.entity.AppointmentOrder created =
+                        new org.nearslot.appointment.entity.AppointmentOrder();
+                    created.setId(orderId);
+                    holdTimeoutTask.scheduleExpire(created, bookingCore.holdSeconds());
+                } catch (RuntimeException scheduleError) {
+                    log.error("候补提升后 Hold 排期失败，依赖兜底扫描回收 orderId={} slotId={}",
+                        orderId, slotId, scheduleError);
+                }
                 log.info("候补提升成功并已建单 slotId={} userId={} orderId={}", slotId, userId, orderId);
                 return uid;
             } catch (BaseException e) {
-                // 余量已被抢走 / 时段关闭 / 一人一时段：该候选本轮无望，出队后继续下一位。
-                // 这是**正常业务分支**（候补本来就要竞争余量），不是故障。
-                dropCandidate(zsetKey, setKey, statusKey, userId);
-                log.info("候补候选预扣失败，已跳过 slotId={} userId={} code={}",
-                    slotId, userId, e.getCode().getCode());
+                // BL-WAIT-01：区分「终态失败」与「暂时性失败」——
+                // 此前一律 dropCandidate，导致 10002（未开始）/10003（已结束）等
+                // 暂时性原因也会让候选永久退出候补队列，业务承诺无法兑现。
+                int code = e.getCode().getCode();
+                if (isTerminalFailure(code)) {
+                    // 余量已被抢走 / 一人一时段 / 时段关闭：该候选本轮无望，出队后继续下一位。
+                    dropCandidate(zsetKey, setKey, statusKey, userId);
+                    log.info("候补候选终态失败，已出队 slotId={} userId={} code={}",
+                        slotId, userId, code);
+                } else {
+                    // 暂时性失败（时间闸未到/已结束、上游存储抖动等）：保留候选在队首，
+                    // 本轮停止提升，等下一次余量回流事件或定时补偿再试（TTL 到期自然清理）。
+                    log.info("候补候选暂时性失败，保留队列不提升 slotId={} userId={} code={}",
+                        slotId, userId, code);
+                    break;
+                }
             }
         }
         log.warn("候补提升达到最大跳过次数 {}，仍有不合格候选 slotId={}", maxSkip, slotId);
         return null;
+    }
+
+    /**
+     * 是否属于「该候选确实无望」的终态失败（BL-WAIT-01）。
+     *
+     * 口径修正（真实 Lua 码表为准）：
+     * - 10005 LUA_NO_STOCK（余量被抢光）、10006 LUA_DUPLICATE（一人一时段）、
+     *   50103 SLOT_CLOSED（时段已满/已关闭，含技师时间轴冲突）→ 终态，可出队；
+     * - 10002 LUA_NOT_STARTED（开抢时间未到）、10003 LUA_ENDED（时段已结束）、
+     *   10004 LUA_NO_STOCK_KEY（库存键缺失，可由预热/补偿恢复）→ 暂时性，必须保留候选。
+     *
+     * 注意：50101/50102 是业务层码，Lua 内核不会返回；旧实现把它们当终态属于错配，
+     * 更危险的是把 10002/10003 当终态导致候补被永久踢出。同时，时间闸失败时
+     * 本轮必须停止（不能继续提升后续候选），否则会空转到 maxSkip 并误伤队列。
+     */
+    boolean isTerminalFailure(int code) {
+        return code == BaseCode.LUA_NO_STOCK.getCode()
+            || code == BaseCode.LUA_DUPLICATE.getCode()
+            || code == BaseCode.SLOT_CLOSED.getCode();
     }
 
     /** 出队并清理三键（被跳过的候选）。 */

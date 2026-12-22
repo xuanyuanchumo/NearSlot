@@ -68,7 +68,8 @@ class WaitlistIntegrationTest {
                 org.mockito.ArgumentMatchers.anyLong()))
             .thenAnswer(inv -> 9_000_000L + System.nanoTime() % 100_000L);
         promotion = new PromotionService(redis, new DistributedLockTemplate(redisson), slotMapper,
-            levelQuery, bookingCore, new org.nearslot.appointment.config.AppointmentProperties());
+            levelQuery, bookingCore, org.mockito.Mockito.mock(HoldTimeoutTask.class),
+            new org.nearslot.appointment.config.AppointmentProperties());
     }
 
     @AfterAll

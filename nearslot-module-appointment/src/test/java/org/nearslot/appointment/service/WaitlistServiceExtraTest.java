@@ -65,6 +65,9 @@ class WaitlistServiceExtraTest {
         when(hashOps.get(anyString(), any())).thenReturn(String.valueOf(WaitlistService.STATUS_SUCCESS));
         assertFalse(service.leave(1L, 1001L));
         verify(hashOps, never()).delete(anyString(), any());
+        // 审计修复：SUCCESS 保护必须在清理队列成员之前判定，不触碰任何键
+        verify(setOps, never()).remove(anyString(), any());
+        verify(zsetOps, never()).remove(anyString(), any());
     }
 
     @Test

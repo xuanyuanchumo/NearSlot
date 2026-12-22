@@ -84,7 +84,10 @@ public class WaitlistService {
 
         // 3) 仅首次加入才写 ZSet（保持既有排序不被扰动）
         if (Objects.nonNull(added) && added > 0) {
-            redis.opsForZSet().add(zsetKey, uid, (double) System.currentTimeMillis());
+            // 审计修复：score 用微秒级时间戳（仍是 double 精确整数范围），避免同一毫秒内
+            // 多个用户入队时 score 相同退化为按 member 字典序排列（"1002" 插到 "999" 前面），
+            // 破坏先来后到的公平性。
+            redis.opsForZSet().add(zsetKey, uid, (double) nextEnqueueScore());
             redis.expire(zsetKey, props.getSubscriptionTtlSeconds(), TimeUnit.SECONDS);
         } else {
             redis.expire(zsetKey, props.getSubscriptionTtlSeconds(), TimeUnit.SECONDS);
@@ -101,16 +104,23 @@ public class WaitlistService {
         return rank == null ? -1 : rank + 1;
     }
 
-    /** 退出候补：三键一并清理。 */
+    /**
+     * 退出候补：三键一并清理。
+     *
+     * 审计修复（顺序竞态）：此前**先** SREM user/zset、**后**读 status 判断 SUCCESS。
+     * 若候选刚被提升为 SUCCESS（建单成功）并发调用 leave：remove 已把队列成员删掉后
+     * 才发现 SUCCESS 返回 false，调用方误以为退出失败但队列事实已被破坏。
+     * 现在先判状态：SUCCESS 直接返回 false 且不触碰任何键；非 SUCCESS 才清理。
+     */
     public boolean leave(long slotId, long userId) {
         String uid = String.valueOf(userId);
-        redis.opsForSet().remove(RedisConstants.SUBSCRIBE_USER + slotId, uid);
-        redis.opsForZSet().remove(RedisConstants.SUBSCRIBE_ZSET + slotId, uid);
         Object status = redis.opsForHash().get(RedisConstants.SUBSCRIBE_STATUS + slotId, uid);
         // 已成功的不允许退订清除（保护既有预约语义）
         if (status != null && String.valueOf(STATUS_SUCCESS).equals(String.valueOf(status))) {
             return false;
         }
+        redis.opsForSet().remove(RedisConstants.SUBSCRIBE_USER + slotId, uid);
+        redis.opsForZSet().remove(RedisConstants.SUBSCRIBE_ZSET + slotId, uid);
         redis.opsForHash().delete(RedisConstants.SUBSCRIBE_STATUS + slotId, uid);
         return true;
     }
@@ -131,5 +141,14 @@ public class WaitlistService {
     public Integer status(long slotId, long userId) {
         Object v = redis.opsForHash().get(RedisConstants.SUBSCRIBE_STATUS + slotId, String.valueOf(userId));
         return v == null ? null : Integer.valueOf(String.valueOf(v));
+    }
+
+    /** 入队顺序 score：单调递增的微秒时间戳（同微秒内自增保证严格先来后到）。 */
+    private long lastScore = 0L;
+
+    private synchronized long nextEnqueueScore() {
+        long now = System.currentTimeMillis() * 1000L;
+        lastScore = Math.max(now, lastScore + 1L);
+        return lastScore;
     }
 }
