@@ -60,11 +60,48 @@ class AuthWebLayerTest {
     }
 
     @Test
+    @DisplayName("BL-AUTH-02：/blogs/mine 与 /reviews/mine 虽在公开前缀下，匿名必须 401")
+    void privateMinePathsBlockedAnonymously() throws Exception {
+        for (String path : new String[]{"/api/v1/blogs/mine", "/api/v1/reviews/mine"}) {
+            var req = new MockHttpServletRequest("GET", path);
+            var resp = new MockHttpServletResponse();
+            assertFalse(loginInterceptor.preHandle(req, resp, new Object()),
+                "匿名访问 " + path + " 必须被拦截");
+            assertEquals(401, resp.getStatus(), path);
+            assertEquals("no-session", resp.getHeader("X-Auth-Reason"), path);
+        }
+    }
+
+    @Test
+    @DisplayName("BL-AUTH-02：已登录访问 /blogs/mine 与 /reviews/mine 放行")
+    void privateMinePathsAllowedWhenLoggedIn() throws Exception {
+        UserHolder.set(1001L);
+        for (String path : new String[]{"/api/v1/blogs/mine", "/api/v1/reviews/mine"}) {
+            var req = new MockHttpServletRequest("GET", path);
+            var resp = new MockHttpServletResponse();
+            assertTrue(loginInterceptor.preHandle(req, resp, new Object()), path);
+        }
+    }
+
+    @Test
+    @DisplayName("BL-AUTH-02：公开前缀下其它只读子路径仍匿名放行（不误伤 /blogs/hot、/reviews/technicians/1）")
+    void publicPrefixOtherPathsStillOpen() throws Exception {
+        for (String path : new String[]{"/api/v1/blogs/hot", "/api/v1/blogs/5001",
+                "/api/v1/reviews/technicians/1", "/api/v1/reviews/shops/1"}) {
+            var req = new MockHttpServletRequest("GET", path);
+            var resp = new MockHttpServletResponse();
+            assertTrue(loginInterceptor.preHandle(req, resp, new Object()), path);
+        }
+    }
+
+    @Test
     @DisplayName("AuthController: login 响应写 X-Token-Refresh 头")
     void loginSetsRefreshHeader() {
         var loginService = mock(LoginService.class);
         var tokenService = mock(TokenService.class);
-        var controller = new AuthController(loginService, tokenService, new org.nearslot.auth.config.AuthProperties());
+        var controller = new AuthController(loginService,
+            new org.nearslot.auth.sms.LogSmsSender(), tokenService,
+            new org.nearslot.auth.config.AuthProperties());
         var req = new org.nearslot.auth.dto.LoginRequest();
         req.setPhone("13800138000");
         req.setPassword("pass12345");

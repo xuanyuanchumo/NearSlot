@@ -39,6 +39,8 @@ node_modules/
 dist/
 .vite/
 *.local
+# 例外：本地容器化验证镜像构建文件（BL-DEP-01）；*.local 模式本意是忽略 .local 后缀文件
+!Dockerfile.local
 unplugin-auto-import/
 auto-imports.d.ts
 components.d.ts
@@ -54,9 +56,17 @@ Thumbs.db
 
 # --- 观测/临时 ---
 /tmp/
+# E2E/构建日志临时目录（AGENTS.md §7：禁用 /tmp，统一工作区内临时目录）
+/_e2e_tmp/
+/_perf_tmp/
 *.tmp
 __pycache__/
 *.pyc
 
 # --- 项目文档（独立 Git 管理，不提交到代码仓库远程）---
-docs/
+# 必须锚定根目录：未锚定的 docs/ 曾连带命中 scripts/docs/（BL-REPO-01 同型事故，
+# 会让 CI 需要的 adr-ids.txt 镜像静默无法入库）
+/docs/
+
+# --- 运行时上传产物（本地落盘目录不入库；ADR-031 本地存储）---
+data/uploads/

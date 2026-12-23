@@ -617,6 +617,24 @@
         ],
         "type": "object"
       },
+      "ReportRequest": {
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "targetId": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "targetType": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ResultAppointmentView": {
         "properties": {
           "code": {
@@ -1195,15 +1213,7 @@
         },
         "type": "object"
       },
-      "SseEmitter": {
-        "properties": {
-          "timeout": {
-            "format": "int64",
-            "type": "integer"
-          }
-        },
-        "type": "object"
-      },
+      "StreamingResponseBody": {},
       "Technician": {
         "properties": {
           "avatar": {
@@ -1285,6 +1295,62 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/v1/admin/reports/daily-trend": {
+      "get": {
+        "description": "近 N 日按日聚合订单数与收入（默认 7 天，最多 30）",
+        "operationId": "ReportController_dailyTrend",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "days",
+            "required": false,
+            "schema": {
+              "default": 7,
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultListMapStringObject"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "订单趋势",
+        "tags": [
+          "经营报表"
+        ]
+      }
+    },
+    "/api/v1/admin/reports/summary": {
+      "get": {
+        "description": "今日/本周订单与收入 + 状态分布",
+        "operationId": "ReportController_summary",
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMapStringObject"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "经营概览",
+        "tags": [
+          "经营报表"
+        ]
+      }
+    },
     "/api/v1/admin/service-items": {
       "get": {
         "description": "管理端；可选按 itemType(SERVICE/PRODUCT) 过滤",
@@ -1830,7 +1896,7 @@
     },
     "/api/v1/agent/chat": {
       "post": {
-        "description": "SSE：meta/plan/progress/confirm/error 五类事件",
+        "description": "SSE：meta/plan/progress/confirm/error 五类事件（BL-AI-02 契约对齐）",
         "operationId": "AgentController_chat",
         "requestBody": {
           "content": {
@@ -1850,7 +1916,7 @@
             "content": {
               "text/event-stream": {
                 "schema": {
-                  "$ref": "#/components/schemas/SseEmitter"
+                  "$ref": "#/components/schemas/StreamingResponseBody"
                 }
               }
             },
@@ -1865,7 +1931,7 @@
     },
     "/api/v1/agent/confirm": {
       "post": {
-        "description": "携带 confirmToken **真正执行**被挂起的操作",
+        "description": "携带 confirmId **真正执行**被挂起的操作（BL-AI-02：兼容 confirmToken 别名）",
         "operationId": "AgentController_confirm",
         "requestBody": {
           "content": {
@@ -2122,7 +2188,7 @@
     },
     "/api/v1/auth/code": {
       "post": {
-        "description": "生成 6 位验证码写入 Redis(60s)。生产需接短信网关，响应不得回显",
+        "description": "生成 6 位验证码写入 Redis(60s)；经短信 SPI 下发。响应回显由 nearslot.sms.echo-code 控制（生产必须 false）",
         "operationId": "AuthController_sendCode",
         "parameters": [
           {
@@ -2960,10 +3026,148 @@
         ]
       }
     },
+    "/api/v1/notifications": {
+      "get": {
+        "description": "本人通知，按时间倒序",
+        "operationId": "NotificationController_list",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "size",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultListMapStringObject"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "通知列表",
+        "tags": [
+          "通知中心"
+        ]
+      }
+    },
+    "/api/v1/notifications/read-all": {
+      "post": {
+        "operationId": "NotificationController_markAllRead",
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultVoid"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "全部已读",
+        "tags": [
+          "通知中心"
+        ]
+      }
+    },
+    "/api/v1/notifications/unread-count": {
+      "get": {
+        "description": "红点角标数据源",
+        "operationId": "NotificationController_unreadCount",
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultLong"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "未读数",
+        "tags": [
+          "通知中心"
+        ]
+      }
+    },
+    "/api/v1/notifications/{id}/read": {
+      "post": {
+        "description": "单条；仅本人",
+        "operationId": "NotificationController_markRead",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultVoid"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "标记已读",
+        "tags": [
+          "通知中心"
+        ]
+      }
+    },
     "/api/v1/payments/callback": {
       "post": {
-        "description": "幂等；订单已取消时转退款",
+        "description": "需网关 HMAC 签名；幂等；订单已取消时转退款",
         "operationId": "PaymentController_callback",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Pay-Sign",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Pay-Ts",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -3098,6 +3302,122 @@
         "summary": "签到状态",
         "tags": [
           "签到积分"
+        ]
+      }
+    },
+    "/api/v1/reports": {
+      "post": {
+        "description": "幂等：重复举报返回 false",
+        "operationId": "ContentReportController_report",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultBoolean"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "提交举报",
+        "tags": [
+          "内容举报"
+        ]
+      }
+    },
+    "/api/v1/reports/mine": {
+      "get": {
+        "operationId": "ContentReportController_mine",
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultListMapStringObject"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "我的举报记录",
+        "tags": [
+          "内容举报"
+        ]
+      }
+    },
+    "/api/v1/reports/pending": {
+      "get": {
+        "description": "PLATFORM 专属",
+        "operationId": "ContentReportController_pending",
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultListMapStringObject"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "待处理工单",
+        "tags": [
+          "内容举报"
+        ]
+      }
+    },
+    "/api/v1/reports/{id}/resolve": {
+      "post": {
+        "description": "PLATFORM 专属；action=RESOLVED/DISMISSED",
+        "operationId": "ContentReportController_resolve",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "action",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultVoid"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "处理工单",
+        "tags": [
+          "内容举报"
         ]
       }
     },
@@ -4031,6 +4351,10 @@
       "name": "关注流"
     },
     {
+      "description": "站内消息（BL-OPS-02）",
+      "name": "通知中心"
+    },
+    {
       "description": "登录 / 验证码（FR-1）",
       "name": "认证"
     },
@@ -4041,6 +4365,10 @@
     {
       "description": "抢约 / Hold / 取消（FR-3）",
       "name": "预约"
+    },
+    {
+      "description": "UGC 举报工单（BL-CONTENT-03）",
+      "name": "内容举报"
     },
     {
       "description": "服务商/技师/服务项 CRUD（FR-2.1）",
@@ -4057,6 +4385,10 @@
     {
       "description": "评分与评价（FR-12，履约驱动）",
       "name": "评价"
+    },
+    {
+      "description": "商家端数据视图（BL-OPS-01）",
+      "name": "经营报表"
     },
     {
       "description": "每日热门技师 Top N（FR-4.3）",

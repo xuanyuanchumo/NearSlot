@@ -10,6 +10,7 @@ import org.nearslot.common.exception.BaseException;
 import org.nearslot.content.config.ReviewProperties;
 import org.nearslot.content.entity.AppointmentReview;
 import org.nearslot.content.mapper.AppointmentReviewMapper;
+import org.nearslot.framework.security.SensitiveWordFilter;
 import org.springframework.dao.DuplicateKeyException;
 
 import java.time.LocalDateTime;
@@ -34,6 +35,23 @@ class ReviewServiceTest {
     private TechnicianRatingUpdater ratingUpdater;
     private ReviewProperties props;
     private ReviewService service;
+    private SensitiveWordFilter sensitiveWordFilter;
+
+    /** 生产等价：显式加载 classpath 词库（@PostConstruct 在纯单测不执行）。 */
+    private static SensitiveWordFilter loadedFilter() {
+        try {
+            SensitiveWordFilter filter = new SensitiveWordFilter();
+            java.lang.reflect.Field path = SensitiveWordFilter.class.getDeclaredField("wordsPath");
+            path.setAccessible(true);
+            path.set(filter, "sensitive-words.txt");
+            java.lang.reflect.Method init = SensitiveWordFilter.class.getDeclaredMethod("loadWords");
+            init.setAccessible(true);
+            init.invoke(filter);
+            return filter;
+        } catch (Exception e) {
+            throw new IllegalStateException("加载敏感词库失败", e);
+        }
+    }
 
     @BeforeEach
     void setUp() {
@@ -41,7 +59,12 @@ class ReviewServiceTest {
         orderQuery = mock(CompletedOrderQuery.class);
         ratingUpdater = mock(TechnicianRatingUpdater.class);
         props = new ReviewProperties();
-        service = new ReviewService(reviewMapper, orderQuery, ratingUpdater, props);
+        // BL-OPS-02：通知服务用真实实例 + mocked mapper（notify 旁路 fail-open）
+        var notificationMapper = mock(org.nearslot.content.mapper.UserNotificationMapper.class);
+        var notifyService = new org.nearslot.content.service.NotifyService(notificationMapper);
+        sensitiveWordFilter = loadedFilter();
+        service = new ReviewService(reviewMapper, orderQuery, ratingUpdater, props, notifyService,
+            sensitiveWordFilter);
     }
 
     private CompletedOrderQuery.ReviewableOrder order(LocalDateTime finishedAt) {
@@ -239,15 +262,95 @@ class ReviewServiceTest {
     @Test
     @DisplayName("statOfTechnician: 均分按有效评价计算")
     void statAggregates() {
-        AppointmentReview a = new AppointmentReview();
-        a.setRating(5);
-        AppointmentReview b = new AppointmentReview();
-        b.setRating(4);
-        when(reviewMapper.selectList(any())).thenReturn(java.util.List.of(a, b));
+        // BL-STAT-01：聚合下推 DB，mock selectMaps 返回 COUNT/AVG 标量行
+        java.util.Map<String, Object> row = new java.util.LinkedHashMap<>();
+        row.put("cnt", 2L);
+        row.put("avg_rating", 4.5);
+        when(reviewMapper.selectMaps(any())).thenReturn(java.util.List.of(row));
 
         var stat = service.statOfTechnician(2L);
 
         assertEquals(2, stat.get("count"));
         assertEquals(4.5, stat.get("avg"));
+        verify(reviewMapper).selectMaps(any());
+        verify(reviewMapper, never()).selectList(any());
+    }
+
+    @Test
+    @DisplayName("BL-STAT-01：无评价时返回 count=0/avg=0，不 NPE")
+    void statEmpty() {
+        when(reviewMapper.selectMaps(any())).thenReturn(java.util.List.of());
+
+        var stat = service.statOfTechnician(2L);
+
+        assertEquals(0, stat.get("count"));
+        assertEquals(0.0, stat.get("avg"));
+    }
+
+    // ---------- BL-REVIEW-05：评价内容与商家回复的敏感词闸 ----------
+
+    @Test
+    @DisplayName("create: 评价正文命中敏感词 -> 40001 且不落库、不计分")
+    void createRejectsSensitiveContent() {
+        when(orderQuery.reviewableOf(1001L, 9001L)).thenReturn(order(LocalDateTime.now().minusDays(1)));
+
+        BaseException ex = assertThrows(BaseException.class,
+            () -> service.create(1001L, 9001L, 5, "这里有赌博内容", "", false));
+
+        assertEquals(BaseCode.BAD_REQUEST, ex.getCode());
+        assertTrue(ex.getMessage().contains("违规词汇"));
+        verify(reviewMapper, never()).insert(any(AppointmentReview.class));
+        verifyNoInteractions(ratingUpdater);
+    }
+
+    @Test
+    @DisplayName("create: 正常正文放行（正向用例，防闸门误伤）")
+    void createAllowsCleanContent() {
+        when(orderQuery.reviewableOf(1001L, 9001L)).thenReturn(order(LocalDateTime.now().minusDays(1)));
+
+        Long id = service.create(1001L, 9001L, 5, "手法专业，环境干净", "", false);
+
+        assertNotNull(id);
+        verify(reviewMapper).insert(any(AppointmentReview.class));
+    }
+
+    @Test
+    @DisplayName("reply: 商家回复命中敏感词 -> 40001 且不写库、不发通知")
+    void replyRejectsSensitiveContent() {
+        AppointmentReview r = new AppointmentReview();
+        r.setId(1L);
+        r.setShopId(1L);
+        r.setUserId(2002L);
+        r.setStatus(1);
+        when(reviewMapper.selectById(1L)).thenReturn(r);
+
+        BaseException ex = assertThrows(BaseException.class,
+            () -> service.reply(1002L, "MERCHANT", 1L, 1L, "再发就诈骗你"));
+
+        assertEquals(BaseCode.BAD_REQUEST, ex.getCode());
+        assertTrue(ex.getMessage().contains("违规词汇"));
+        verify(reviewMapper, never()).update(any(), any());
+    }
+
+    @Test
+    @DisplayName("reply: 正常回复放行（正向用例）")
+    void replyAllowsCleanContent() {
+        AppointmentReview r = new AppointmentReview();
+        r.setId(1L);
+        r.setShopId(1L);
+        r.setUserId(2002L);
+        r.setStatus(1);
+        when(reviewMapper.selectById(1L)).thenReturn(r);
+
+        assertDoesNotThrow(() -> service.reply(1002L, "MERCHANT", 1L, 1L, "感谢您的认可，欢迎再次光临"));
+        verify(reviewMapper).update(isNull(), any());
+    }
+
+    @Test
+    @DisplayName("BL-AUTH-02：mine 在未登录（userId=null）时 401，不返回空页假成功")
+    void mineRejectsAnonymous() {
+        BaseException ex = assertThrows(BaseException.class, () -> service.mine(null, 1, 10));
+        assertEquals(BaseCode.UNAUTHORIZED, ex.getCode());
+        verify(reviewMapper, never()).selectPage(any(), any());
     }
 }

@@ -1,0 +1,19 @@
+# 代码所有者（BL-PROC-05）
+#
+# 单人仓库现状：所有路径指到仓库所有者 @xuanyuanchumo——
+# PR 时 GitHub 会自动请求 review，团队扩编后按目录细化（每行最后匹配生效）。
+#
+# 必需检查（分支保护，BL-PROC-07 已配置）：build + contract
+# 文档仓（NearSlot-docs）独立维护，本文件不覆盖 docs/（被 gitignore）。
+
+# 后备：全部路径
+*                               @xuanyuanchumo
+
+# 关键路径显式声明（团队扩编后在此拆分）
+/nearslot-app/                  @xuanyuanchumo
+/nearslot-common/               @xuanyuanchumo
+/nearslot-framework/            @xuanyuanchumo
+/nearslot-module-*/             @xuanyuanchumo
+/.github/workflows/             @xuanyuanchumo
+/scripts/                       @xuanyuanchumo
+/sql/                           @xuanyuanchumo

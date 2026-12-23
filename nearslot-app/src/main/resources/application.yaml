@@ -1,6 +1,16 @@
 spring:
   application:
     name: nearslot
+  # Flyway 迁移框架（BL-DB-01）：脚本在 classpath:db/migration（V 前缀命名）；
+  # baseline-on-migrate：存量库（已有表无版本表）打基线后只执行新脚本，
+  # 空库则全量执行。手工脚本时代（sql/01..14）已被其取代，保留 sql/ 目录
+  # 作为 Docker 初始化与本地 rebuild 的事实源（两路径验证见 backlog）。
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    baseline-on-migrate: true
+    baseline-version: 14
+    validate-on-migrate: true
   # 上传大小上限必须 >= nearslot.storage.max-file-size-bytes，否则请求在进入 Controller 前就被拒
   servlet:
     multipart:
@@ -160,6 +170,11 @@ nearslot:
     allowed-extensions: jpg,jpeg,png,webp,gif
     # 校验文件头魔数，防"改扩展名上传脚本"
     verify-magic-number: true
+  payment:
+    # 支付回调网关签名（BL-PAY-01）：密钥必须 .env 注入；为空则回调端点整体禁用（fail-closed）
+    signing-key: ${NEARSLOT_PAY_SIGNING_KEY:}
+    # 回调时间戳容差（秒）：超出视为重放拒绝
+    callback-ttl-seconds: 300
   framework:
     # 延迟队列：重投次数与退避基数（base, base*2, base*4）
     delay-max-redeliver: 3

@@ -3,6 +3,8 @@ B=http://localhost:8081/api/v1
 pass=0; fail=0
 ck() { if [ "$2" = "$3" ]; then echo "  OK   $1 ($2)"; pass=$((pass+1)); else echo "  FAIL $1: want=$3 got=$2"; fail=$((fail+1)); fi; }
 MQ() { docker exec nearslot-mysql sh -c "mysql -uroot -p\"\$MYSQL_ROOT_PASSWORD\" -N -e \"$1\"" 2>/dev/null | tail -1; }
+# BL-PAY-01：回调必须带网关 HMAC 签名（X-Pay-Sign/X-Pay-Ts），协议见 scripts/dev/paysign.py
+PAYSIGN() { python scripts/dev/paysign.py "$1" "$2"; }
 AT=$(curl -s -X POST $B/auth/login -H "Content-Type: application/json" -d '{"phone":"13800138000","password":"pass12345"}' | python -c "import sys,json;d=json.load(sys.stdin);print(d['data']['accessToken'] if d.get('code')==200 else '')" 2>/dev/null)
 AT_M=$(curl -s -X POST $B/auth/login -H "Content-Type: application/json" -d '{"phone":"13900139000","password":"pass12345"}' | python -c "import sys,json;d=json.load(sys.stdin);print(d['data']['accessToken'] if d.get('code')==200 else '')" 2>/dev/null)
 H="authorization: Bearer $AT"; HM="authorization: Bearer $AT_M"
@@ -25,7 +27,10 @@ echo "== 闭环：抢约 -> 支付 -> 核销 -> 评价 =="
 OID=$(curl -s -X POST $B/appointments -H "Content-Type: application/json" -H "$H" -d "{\"slotId\":$SID}" | python -c "import sys,json;d=json.load(sys.stdin);print(d['data'] if d.get('code')==200 else '')" 2>/dev/null)
 ck "抢约成功" "$([ -n "$OID" ] && echo yes || echo no)" "yes"
 ck "未完成订单不能评价(403)" "$(curl -s -X POST $B/reviews -H "$H" -H "Content-Type: application/json" -d "{\"orderId\":$OID,\"rating\":5}" | python -c "import sys,json;print(json.load(sys.stdin)['code'])")" "40301"
-curl -s -X POST $B/payments/callback -H "Content-Type: application/json" -d "{\"orderId\":$OID,\"payNo\":\"P1\"}" >/dev/null
+PAY_SIGN=$(PAYSIGN "$OID" "P1"); PAY_TS=$(date +%s)
+curl -s -X POST $B/payments/callback -H "Content-Type: application/json" \
+  -H "X-Pay-Sign: $PAY_SIGN" -H "X-Pay-Ts: $PAY_TS" \
+  -d "{\"orderId\":$OID,\"payNo\":\"P1\"}" >/dev/null
 CODE=$(curl -s "$B/vouchers/orders/$OID" -H "$H" | python -c "import sys,json;d=json.load(sys.stdin);print(d['data']['code'] if d.get('code')==200 else '')" 2>/dev/null)
 curl -s -X POST $B/vouchers/redeem -H "$HM" -H "Content-Type: application/json" -d "{\"code\":\"$CODE\"}" >/dev/null
 ck "订单已完成(4)" "$(curl -s "$B/appointments/$OID" -H "$H" | python -c "import sys,json;print(json.load(sys.stdin)['data']['status'])")" "4"

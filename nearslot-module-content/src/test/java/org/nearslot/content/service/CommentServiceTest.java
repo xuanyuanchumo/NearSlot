@@ -25,7 +25,9 @@ class CommentServiceTest {
     void setUp() {
         commentMapper = mock(BlogCommentMapper.class);
         blogMapper = mock(BlogMapper.class);
-        service = new CommentService(commentMapper, blogMapper);
+        service = new CommentService(commentMapper, blogMapper, new org.nearslot.content.service.NotifyService(
+            mock(org.nearslot.content.mapper.UserNotificationMapper.class)),
+            new org.nearslot.framework.security.SensitiveWordFilter());
     }
 
     private Blog blog() {
@@ -73,6 +75,25 @@ class CommentServiceTest {
         verify(commentMapper).insert(argThat((BlogComment c) ->
             c.getBlogId().equals(7001L) && c.getUserId().equals(1001L) && c.getStatus() == 1));
         verify(blogMapper).update(isNull(), any());
+    }
+
+    @Test
+    @DisplayName("审计修复：不可回复已删除/被下架的评论（status!=1）")
+    void addRejectsReplyToDeletedParent() {
+        when(blogMapper.selectById(7001L)).thenReturn(blog());
+        BlogComment deleted = new BlogComment();
+        deleted.setId(8001L);
+        deleted.setBlogId(7001L);
+        deleted.setUserId(2003L);
+        deleted.setStatus(2);
+        when(commentMapper.selectById(8001L)).thenReturn(deleted);
+
+        BaseException ex = assertThrows(BaseException.class,
+            () -> service.add(1001L, 7001L, 8001L, "回复已删评论"));
+
+        assertEquals(BaseCode.BAD_REQUEST, ex.getCode());
+        verify(commentMapper, never()).insert(any(BlogComment.class));
+        verify(blogMapper, never()).update(any(), any());
     }
 
     @Test

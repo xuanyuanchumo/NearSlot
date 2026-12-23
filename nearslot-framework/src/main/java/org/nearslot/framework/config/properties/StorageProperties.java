@@ -38,4 +38,18 @@ public class StorageProperties {
 
     /** 是否校验文件头魔数（防"改扩展名上传脚本"）。 */
     private boolean verifyMagicNumber = true;
+
+    // ---- OSS/S3 后端（BL-MEDIA-03，type=oss 时生效）----
+
+    /** S3 端点（如 http://localhost:9000 为 MinIO，生产为云厂商 endpoint）。 */
+    private String ossEndpoint = "http://localhost:9000";
+
+    /** S3 Access Key（.env 注入，禁明文进 yaml——ADR-013）。 */
+    private String ossAccessKey = "";
+
+    /** S3 Secret Key。 */
+    private String ossSecretKey = "";
+
+    /** 目标 bucket（启动时不存在则自动创建）。 */
+    private String ossBucket = "nearslot";
 }

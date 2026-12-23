@@ -30,5 +30,8 @@ public class BookResult {
     /** 扣减后余量。 */
     private int afterQty;
 
+    /** BL-ROLLBACK-01：回补幂等命中（该订单已回补过，本次未产生库存变更）。 */
+    private boolean duplicated;
+
     public boolean success() { return code == 200; }
 }

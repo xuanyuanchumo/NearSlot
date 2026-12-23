@@ -9,7 +9,9 @@ BOOK=$(curl -s -X POST $B/api/v1/appointments -H "Content-Type: application/json
 echo "$BOOK" | head -c 120; echo
 ORDER=$(echo "$BOOK" | python -c "import sys,json;d=json.load(sys.stdin);print(d['data'] if d.get('code')==200 and d.get('data') else '')" 2>/dev/null)
 echo "=== 3) 支付 ==="
-curl -s -X POST $B/api/v1/payments/callback -H "Content-Type: application/json" -d "{\"orderId\":$ORDER,\"payNo\":\"GEN001\"}" --max-time 10 | head -c 100; echo
+curl -s -X POST $B/api/v1/payments/callback -H "Content-Type: application/json" \
+  -H "X-Pay-Sign: $(python /d/Projects/TraeProjects/Studying/NearSlot/scripts/dev/paysign.py "$ORDER" "GEN001")" -H "X-Pay-Ts: $(date +%s)" \
+  -d "{\"orderId\":$ORDER,\"payNo\":\"GEN001\"}" --max-time 10 | head -c 100; echo
 echo "=== 4) 榜单（新字段 serviceStaffId）==="
 curl -s "$B/api/v1/tech-rank/1?date=$(date +%Y-%m-%d)" --max-time 10 | head -c 180; echo
 echo "=== 5) Redis staff:timeline 键 ==="

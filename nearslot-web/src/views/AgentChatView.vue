@@ -136,7 +136,8 @@ function startStream(payload: Record<string, unknown>, resumeConversationId = ""
   void scrollToBottom();
 
   void current.send({
-    url: "/agent/conversations/chat",
+    // BL-AI-02 契约对齐：后端唯一端点 /api/v1/agent/chat（VITE_API_BASE_URL=/api 代理承接）
+    url: "/agent/chat",
     body: payload,
     conversationId: resumeConversationId,
     handlers: {
@@ -191,7 +192,7 @@ function handleStop(): void {
   stageText.value = "已停止生成";
 }
 
-/** 审批决策：POST confirm 后以 conversationId 续流 */
+/** 审批决策：POST confirm 后按后端返回的 executed 决定是否续流 */
 async function handleConfirm(approved: boolean): Promise<void> {
   const pending = confirmEvent.value;
   if (!pending || confirmLoading.value) return;
@@ -199,18 +200,38 @@ async function handleConfirm(approved: boolean): Promise<void> {
   confirmLoading.value = true;
   const targetConversation = conversationId.value;
   try {
-    await submitConfirmDecision({
+    const result = await submitConfirmDecision({
       conversationId: targetConversation,
       confirmId: pending.confirmId,
       approved,
       reason: approved ? "用户确认执行" : "用户拒绝执行",
     });
     confirmEvent.value = null;
-    ElMessage.success(approved ? "已确认，继续执行" : "已拒绝该操作");
-    // confirm 会结束当前 SSE，续流需要重新建立会话
-    startStream({ approved }, targetConversation);
+    if (!approved || result?.executed === false) {
+      // BL-AI-03：拒绝 = 令牌作废、不执行。绝不再发「继续」触发新的规划/执行，
+      // 只在对话区留下明确回执，让用户看到「已拒绝且未执行」。
+      stageText.value = "已拒绝，操作未执行";
+      messages.value.push({
+        id: nextId("assistant"),
+        role: "assistant",
+        content: "已拒绝该操作，未执行任何变更。",
+        streaming: false,
+      });
+      ElMessage.info("已拒绝该操作");
+      return;
+    }
+    const steps = Array.isArray(result?.steps) ? result.steps : [];
+    stageText.value = steps.length > 0 ? "已确认并执行完成" : "已确认";
+    messages.value.push({
+      id: nextId("assistant"),
+      role: "assistant",
+      content: steps.length > 0 ? steps.join("\n") : "操作已执行。",
+      streaming: false,
+    });
+    ElMessage.success("已确认并执行");
+    void scrollToBottom();
   } catch {
-    // 错误提示已在拦截器统一出口处理
+    // 错误提示已在拦截器统一出口处理；令牌可能已过期，保留确认卡让用户重试或重新发起
   } finally {
     confirmLoading.value = false;
   }

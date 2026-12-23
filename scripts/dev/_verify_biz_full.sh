@@ -5,6 +5,9 @@ RC() { "$CLI" -p 46379 -a "$P" "$@" 2>/dev/null; }
 B=http://localhost:8081/api/v1
 pass=0; fail=0
 ck() { if [ "$2" = "$3" ]; then echo "  OK   $1 ($2)"; pass=$((pass+1)); else echo "  FAIL $1: want=$3 got=$2"; fail=$((fail+1)); fi; }
+# BL-PAY-01：回调必须带网关 HMAC 签名（X-Pay-Sign/X-Pay-Ts），协议见 scripts/dev/paysign.py
+PAYSIGN() { python scripts/dev/paysign.py "$1" "$2"; }
+PAY_TS=$(date +%s)
 
 # 造三个角色账号：CONSUMER(1001) / MERCHANT(1002 属店1) / PLATFORM(1003)
 mysql -h127.0.0.1 -P3306 -uroot nearslot 2>/dev/null <<SQL
@@ -40,7 +43,7 @@ RC DEL nearslot:slot:user:3001 >/dev/null; RC SET nearslot:slot:stock:3001 2 >/d
 OID=$(curl -s -X POST $B/appointments -H "Content-Type: application/json" -H "authorization: Bearer $AT_C" -d '{"slotId":3001}' | python -c "import sys,json;d=json.load(sys.stdin);print(d['data'] if d.get('code')==200 else '')" 2>/dev/null)
 ck "抢约" "$([ -n "$OID" ] && echo yes || echo no)" "yes"
 ck "支付前无码" "$(curl -s -o /dev/null -w "%{http_code}" "$B/vouchers/orders/$OID" -H "authorization: Bearer $AT_C")" "404"
-ck "支付回调" "$(curl -s -X POST $B/payments/callback -H "Content-Type: application/json" -d '{"orderId":'$OID',"payNo":"PAY-1"}' | python -c "import sys,json;print(json.load(sys.stdin)['data'])")" "CONFIRMED"
+ck "支付回调" "$(curl -s -X POST $B/payments/callback -H "Content-Type: application/json" -H "X-Pay-Sign: $(PAYSIGN "$OID" "PAY-1")" -H "X-Pay-Ts: $PAY_TS" -d '{"orderId":'$OID',"payNo":"PAY-1"}' | python -c "import sys,json;print(json.load(sys.stdin)['data'])")" "CONFIRMED"
 CODE=$(curl -s "$B/vouchers/orders/$OID" -H "authorization: Bearer $AT_C" | python -c "import sys,json;d=json.load(sys.stdin);print(d['data']['code'] if d.get('code')==200 else '')" 2>/dev/null)
 ck "签发12位" "$(echo -n "$CODE" | wc -c | tr -d " ")" "12"
 ck "CONSUMER核销403" "$(curl -s -o /dev/null -w "%{http_code}" -X POST $B/vouchers/redeem -H "Content-Type: application/json" -H "authorization: Bearer $AT_C" -d '{"code":"'$CODE'"}')" "403"
@@ -52,7 +55,7 @@ echo "== 取消作废核销码 =="
 mysql -h127.0.0.1 -P3306 -uroot -N -e "DELETE FROM nearslot.appointment_voucher; DELETE FROM nearslot.appointment_order WHERE slot_id=3001;" 2>/dev/null
 RC DEL nearslot:slot:user:3001 >/dev/null; RC SET nearslot:slot:stock:3001 2 >/dev/null; RC DEL "nearslot:idem:1001:3001" >/dev/null
 OID2=$(curl -s -X POST $B/appointments -H "Content-Type: application/json" -H "authorization: Bearer $AT_C" -d '{"slotId":3001}' | python -c "import sys,json;d=json.load(sys.stdin);print(d['data'] if d.get('code')==200 else '')" 2>/dev/null)
-curl -s -X POST $B/payments/callback -H "Content-Type: application/json" -d '{"orderId":'$OID2',"payNo":"PAY-2"}' >/dev/null
+curl -s -X POST $B/payments/callback -H "Content-Type: application/json" -H "X-Pay-Sign: $(PAYSIGN "$OID2" "PAY-2")" -H "X-Pay-Ts: $PAY_TS" -d '{"orderId":'$OID2',"payNo":"PAY-2"}' >/dev/null
 CODE2=$(curl -s "$B/vouchers/orders/$OID2" -H "authorization: Bearer $AT_C" | python -c "import sys,json;d=json.load(sys.stdin);print(d['data']['code'] if d.get('code')==200 else '')" 2>/dev/null)
 ck "已签发" "$(echo -n "$CODE2" | wc -c | tr -d " ")" "12"
 curl -s -X POST "$B/appointments/$OID2/cancel" -H "authorization: Bearer $AT_C" >/dev/null

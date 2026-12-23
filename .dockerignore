@@ -7,3 +7,6 @@
 .env.local
 *.md
 !README.md
+# BL-DEP-01：Dockerfile.local 需要已构建的 jar 进上下文（多阶段 Dockerfile 不受影响，
+# 它在容器内构建；此处只放开 app 的最终 jar，不放开整个 target）
+!nearslot-app/target/nearslot-app-*.jar

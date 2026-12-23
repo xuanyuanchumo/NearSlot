@@ -13,6 +13,8 @@ public enum BaseCode {
     SUCCESS(200, "ok"),
     UNAUTHORIZED(40101, "未登录或会话失效"),
     TOKEN_SUPERSEDED(40102, "凭证已被顶替"),
+    /** BL-FE-05：AT 过期但 RT 可能仍有效，前端应走静默刷新而不是直接登出。 */
+    TOKEN_EXPIRED(40103, "访问令牌已过期"),
     BAD_REQUEST(40001, "参数错误"),
     FORBIDDEN(40301, "无权限"),
     NOT_FOUND(40401, "资源不存在"),

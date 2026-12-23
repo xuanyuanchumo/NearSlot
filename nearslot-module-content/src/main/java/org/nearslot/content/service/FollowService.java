@@ -41,6 +41,8 @@ public class FollowService {
     private final StringRedisTemplate redis;
     /** 关系缓存 TTL 外置到 `nearslot.content.relation-cache-hours`。 */
     private final org.nearslot.content.config.ContentProperties props;
+    /** 站内通知（BL-OPS-02）：新增关注通知被关注人。 */
+    private final NotifyService notifyService;
 
     /**
      * 关注 / 取关。
@@ -85,6 +87,9 @@ public class FollowService {
         // 双向缓存
         cacheAdd(RedisConstants.PREFIX + "following:" + userId, targetUserId);
         cacheAdd(RedisConstants.PREFIX + "followers:" + targetUserId, userId);
+        // BL-OPS-02：通知被关注人（旁路 fail-open）
+        notifyService.notify(targetUserId, "follow", "收到新的关注",
+            "有新的用户关注了你", userId);
         log.info("关注成功 userId={} -> {}", userId, targetUserId);
         return true;
     }

@@ -10,7 +10,9 @@ ORDER=$(echo "$BOOK" | python -c "import sys,json;print(json.load(sys.stdin)['da
 ORDER=$(echo "$BOOK" | python -c "import sys,json;d=json.load(sys.stdin);print(d['data'] if d.get('code')==200 and d.get('data') else '')" 2>/dev/null)
 echo "ORDER=$ORDER"
 echo "=== 2) 支付 ==="
-curl -s -X POST $B/api/v1/payments/callback -H "Content-Type: application/json" -d "{\"orderId\":$ORDER,\"payNo\":\"RANK001\"}" --max-time 10 | head -c 120; echo
+curl -s -X POST $B/api/v1/payments/callback -H "Content-Type: application/json" \
+  -H "X-Pay-Sign: $(python /d/Projects/TraeProjects/Studying/NearSlot/scripts/dev/paysign.py "$ORDER" "RANK001")" -H "X-Pay-Ts: $(date +%s)" \
+  -d "{\"orderId\":$ORDER,\"payNo\":\"RANK001\"}" --max-time 10 | head -c 120; echo
 echo "=== 3) 技师榜（应含 techId 2001，deals>=1）==="
 curl -s "$B/api/v1/tech-rank/1?date=$(date +%Y-%m-%d)&limit=10" --max-time 10 | head -c 250; echo
 echo "=== 4) Redis ZSet 实况 ==="

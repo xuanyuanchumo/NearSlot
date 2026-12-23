@@ -41,7 +41,7 @@ class LocalFileStorageTest {
         props.setAllowedExtensions("jpg,jpeg,png,webp,gif");
         props.setMaxFileSizeBytes(1024 * 1024);
         props.setVerifyMagicNumber(true);
-        storage = new LocalFileStorage(props);
+        storage = new LocalFileStorage(props, new ImageCompressor(props));
     }
 
     @Test

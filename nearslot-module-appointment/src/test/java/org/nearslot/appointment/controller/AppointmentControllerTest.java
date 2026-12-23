@@ -68,15 +68,34 @@ class AppointmentControllerTest {
     }
 
     @Test
-    @DisplayName("支付回调：返回结果枚举名")
+    @DisplayName("支付回调：签名通过后返回结果枚举名")
     void paymentCallback() {
-        PaymentController c = new PaymentController(paymentService);
+        org.nearslot.appointment.service.PaySignatureVerifier verifier =
+            new org.nearslot.appointment.service.PaySignatureVerifier();
+        org.springframework.test.util.ReflectionTestUtils.setField(verifier, "signingKey", "test-key");
+        org.springframework.test.util.ReflectionTestUtils.setField(verifier, "callbackTtlSeconds", 300L);
+        PaymentController c = new PaymentController(paymentService, verifier);
         when(paymentService.onPaid(9L, "PAY-1")).thenReturn(PaymentService.PayResult.CONFIRMED);
         PaymentController.PayCallbackRequest req = new PaymentController.PayCallbackRequest();
         req.setOrderId(9L);
         req.setPayNo("PAY-1");
+        String ts = String.valueOf(System.currentTimeMillis() / 1000L);
+        String payload = 9L + "\n" + "PAY-1" + "\n" + ts;
+        String sign;
+        try {
+            javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
+            mac.init(new javax.crypto.spec.SecretKeySpec("test-key".getBytes(java.nio.charset.StandardCharsets.UTF_8), "HmacSHA256"));
+            sign = java.util.HexFormat.of().formatHex(mac.doFinal(payload.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
 
-        assertEquals("CONFIRMED", c.callback(req).getData());
+        assertEquals("CONFIRMED", c.callback(req, sign, ts).getData());
+        // 无签名 -> 40301（BL-PAY-01：伪造回调被拒）
+        org.nearslot.common.exception.BaseException ex =
+            assertThrows(org.nearslot.common.exception.BaseException.class, () -> c.callback(req, null, ts));
+        assertEquals(org.nearslot.common.enums.BaseCode.FORBIDDEN, ex.getCode());
+        verify(paymentService, times(1)).onPaid(anyLong(), any());
     }
 
     @Test

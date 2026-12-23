@@ -54,6 +54,24 @@ public class LoginService {
         + "if v ~= ARGV[1] then return 0 end "
         + "return 1";
 
+    /**
+     * BL-AUTH-03：验证码下发频控——INCR + 首次 EXPIRE 原子（对齐本项目「INCR+EXPIRE 必须 Lua」约定）。
+     * KEYS[1]=频控计数键；ARGV[1]=窗口秒数；ARGV[2]=窗口内最大次数。
+     * 返回 1=允许下发，0=超频。
+     */
+    private static final String CODE_SEND_BUDGET =
+        "local n = redis.call('INCR', KEYS[1]) "
+        + "if n == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end "
+        + "if n > tonumber(ARGV[2]) then return 0 end "
+        + "return 1";
+
+    private static final DefaultRedisScript<Long> CODE_SEND_BUDGET_SCRIPT =
+        new DefaultRedisScript<>(CODE_SEND_BUDGET, Long.class);
+
+    /** 中国大陆手机号格式：1[3-9] 开头 + 9 位数字。 */
+    private static final java.util.regex.Pattern PHONE_PATTERN =
+        java.util.regex.Pattern.compile("^1[3-9]\\d{9}$");
+
     private final UserPhoneMapper userPhoneMapper;
     private final UserMapper userMapper;
     private final TokenService tokenService;
@@ -251,7 +269,45 @@ public class LoginService {
 
     /** 下发验证码（写入 Redis 60s）。 */
     public void issueCode(String phone, String code) {
+        // BL-AUTH-03：手机号格式校验（此前任意字符串都能触发下发，既浪费短信也污染 Redis）。
+        if (!isPhoneFormatValid(phone)) {
+            throw new BaseException(BaseCode.BAD_REQUEST, "手机号格式不正确");
+        }
+        // BL-AUTH-03：短信轰炸防护——用 SET NX EX 原子占位，同一手机号在
+        // codeSendIntervalSeconds 窗口内最多下发 codeSendMaxPerWindow 次。
+        // 采用「计数器 key」而非「占位 key」：允许窗口内少量重试（默认 1 次），
+        // 且 INCR + EXPIRE 用 Lua 保证原子（避免非原子导致 key 永不过期）。
+        acquireCodeSendBudget(phone);
         redis.opsForValue().set(RedisConstants.LOGIN_CODE + phone, code,
-            authProps.getLoginCodeTtlSeconds(), TimeUnit.SECONDS);
+        authProps.getLoginCodeTtlSeconds(), TimeUnit.SECONDS);
+   }
+
+    /** 手机号格式校验（BL-AUTH-03）。 */
+    private boolean isPhoneFormatValid(String phone) {
+        return phone != null && PHONE_PATTERN.matcher(phone).matches();
+    }
+
+    /**
+     * 验证码下发频控（BL-AUTH-03）。Redis 异常时 fail-open（发短信是保护手段，
+     * 与限流同族：宁可偶发多发，也不能因 Redis 抖动让用户完全收不到验证码）；
+     * 但正常路径下严格按窗口拦截。
+     */
+    private void acquireCodeSendBudget(String phone) {
+        long interval = authProps.getCodeSendIntervalSeconds();
+        int max = authProps.getCodeSendMaxPerWindow();
+        if (interval <= 0 || max <= 0) return;   // 显式关闭（测试环境）
+        try {
+            Long ok = redis.execute(CODE_SEND_BUDGET_SCRIPT,
+                List.of(RedisConstants.CODE_SEND_BUDGET + phone),
+                String.valueOf(interval), String.valueOf(max));
+            if (ok == null || ok != 1L) {
+                throw new BaseException(BaseCode.RATE_LIMITED,
+                    "验证码发送过于频繁，请 " + interval + " 秒后重试");
+            }
+        } catch (BaseException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            log.warn("验证码频控不可用，本次放行 phone={} err={}", maskPhone(phone), e.toString());
+        }
     }
 }

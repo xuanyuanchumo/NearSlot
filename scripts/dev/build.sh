@@ -7,4 +7,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 mvn -B -o clean package "$@"
-echo "BUILD OK: nearslot-app/target/*.jar（已强制 clean，产物与源码一致）"
+# BL-BUILD-01：构建后自检新鲜度（防御纵深；CI 亦有同款门禁）
+python scripts/dev/check_freshness.py --quiet || {
+  echo "FRESHNESS_FAIL: 产物与源码不一致（详见上方列表）"; exit 1;
+}
+echo "BUILD OK: nearslot-app/target/*.jar（已强制 clean + 新鲜度自检通过）"

@@ -31,6 +31,10 @@ public final class RedisConstants {
     public static final int MAX_FAIL_IP = 5;
     /** 验证码键。 */
     public static final String LOGIN_CODE = PREFIX + "login:code:";
+    /** BL-AUTH-03：验证码下发频控计数键（同一手机号窗口内下发次数）。 */
+    public static final String CODE_SEND_BUDGET = PREFIX + "login:code:budget:";
+    /** BL-ROLLBACK-01：回补幂等占位键（按 orderId，防同订单重复 INCR 导致超卖）。 */
+    public static final String SLOT_ROLLBACK_GUARD = PREFIX + "slot:rollback:guard:";
 
     // ===== 候补/订阅（对齐 hmdp-plus 三键设计）=====
     /** 候补队列 ZSet：member=userId, score=入队时间戳。 */

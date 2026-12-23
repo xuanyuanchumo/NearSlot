@@ -186,4 +186,31 @@ class AppointmentLuaIntegrationTest {
         assertTrue(log.contains("logType"));
         assertTrue(log.contains("999"));
     }
+
+    @Test
+    @DisplayName("BL-ROLLBACK-01：同一订单重复回补 -> 幂等，余量只加一次（防超卖）")
+    void rollback_isIdempotentByOrderId() {
+        long slotId = 1007L, techId = 2007L, uid = 80_001L;
+        seedStock(slotId, 3);
+        long s = FUTURE_START_MS, e = s + 3_600_000L;
+        long orderId = 300L;
+
+        BookResult book = luaService.book(uid, slotId, techId, s, e, orderId, 301, 3);
+        assertTrue(book.success());
+        assertEquals(2, book.getAfterQty());
+
+        // 第一次回补：余量 2 -> 3
+        BookResult rb1 = luaService.rollback(uid, slotId, techId, s, e, orderId, 302, 1, 3);
+        assertTrue(rb1.success());
+        assertFalse(rb1.isDuplicated(), "首次回补不应标记幂等");
+        assertEquals("3", redis.opsForValue().get(RedisConstants.SLOT_STOCK + slotId));
+
+        // 用新 traceId 再次回补（模拟延迟队列重投/取消与超时竞态）：
+        // 必须幂等命中，余量保持 3 不再 +1（否则 capacity=3 封顶虽不变，但 capacity 更大时会超卖）
+        BookResult rb2 = luaService.rollback(uid, slotId, techId, s, e, orderId, 303, 1, 3);
+        assertTrue(rb2.success());
+        assertTrue(rb2.isDuplicated(), "重复回补必须标记幂等命中");
+        assertEquals("3", redis.opsForValue().get(RedisConstants.SLOT_STOCK + slotId),
+            "重复回补不得改变余量（防超卖）");
+    }
 }

@@ -77,7 +77,11 @@ class AppointmentThinLayerTest {
             Map.of("rank", 1, "serviceStaffId", 2001L, "deals", 5),
             Map.of()  // 缺字段的行不能抛异常
         ));
-        TechRankQueryImpl impl = new TechRankQueryImpl(svc);
+        // BL-REVIEW-02：榜单重排需要评分快照契约（空快照 = 全部未评级，保持成交序）
+        org.nearslot.common.api.TechnicianRatingQuery ratingQuery =
+            mock(org.nearslot.common.api.TechnicianRatingQuery.class);
+        when(ratingQuery.snapshots(anyList())).thenReturn(List.of());
+        TechRankQueryImpl impl = new TechRankQueryImpl(svc, ratingQuery);
 
         List<TechRankQuery.RankEntry> rows = impl.top(1L, null, 2);
 

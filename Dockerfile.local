@@ -1,0 +1,18 @@
+# 本地容器化验证镜像（BL-DEP-01）——仅供本地 compose 验证，不推送生产（ADR-013）。
+#
+# 与 Dockerfile（多阶段 builder）的差异：跳过容器内 Maven 构建，直接使用宿主机
+# scripts/dev/build.sh 产出的 jar（已含 clean 构建与新鲜度自检）。这样验证
+# 「容器运行时形态」（分层提取 / 非 root / 健康检查 / compose 联网）不受
+# docker hub 大层下载不稳定的影响。生产镜像仍以 Dockerfile 多阶段构建为准。
+FROM eclipse-temurin:21-jre
+RUN groupadd -g 10001 appuser && useradd -u 10001 -g appuser -s /bin/sh -m appuser
+WORKDIR /app
+COPY nearslot-app/target/nearslot-app-*.jar /app/app.jar
+ENV JAVA_OPTS="-XX:InitialRAMPercentage=50 -XX:MaxRAMPercentage=80"
+ENV SPRING_PROFILES_ACTIVE=verify
+USER appuser
+EXPOSE 8081
+HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
+    CMD wget -q --spider http://localhost:8081/actuator/health || exit 1
+# 直接 java -jar 运行 fat jar（Spring Boot 4 loader 自包含；分层优化留给 CI 多阶段镜像）
+ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS -jar /app/app.jar"]

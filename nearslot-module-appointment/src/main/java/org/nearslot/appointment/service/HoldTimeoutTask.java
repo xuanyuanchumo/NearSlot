@@ -76,18 +76,16 @@ public class HoldTimeoutTask {
 
     /** 启动延迟队列消费者（主路径执行入口）。 */
     public void startConsumer() {
-        delayQueue.startConsumer(HOLD_QUEUE, payload -> {
-            try {
-                long orderId = Long.parseLong(String.valueOf(payload));
-                AppointmentOrder o = orderMapper.selectById(orderId);
-                if (o == null || o.getStatus() != OrderStatus.PENDING.getCode()) {
-                    return;  // 已支付或已取消，忽略（幂等）
-                }
-                holdExpiryExecutor.expireOne(o);
-            } catch (RuntimeException e) {
-                log.error("Hold 超时消费失败 payload={}", payload, e);
-            }
-        });
+        // BL-MQ-01：消费失败必须向上抛给 RedissonDelayQueue（此前在回调内 catch 后吞掉，
+    // 队列框架误判消费成功：不重投、不进死信，Hold 超时消息静默丢失，只能等低频扫描兜底）。
+    delayQueue.startConsumer(HOLD_QUEUE, payload -> {
+        long orderId = Long.parseLong(String.valueOf(payload));
+        AppointmentOrder o = orderMapper.selectById(orderId);
+        if (o == null || o.getStatus() != OrderStatus.PENDING.getCode()) {
+            return;  // 已支付或已取消，忽略（幂等）
+        }
+        holdExpiryExecutor.expireOne(o);
+    });
         log.info("Hold 超时延迟队列消费者已启动 queue={}", HOLD_QUEUE);
     }
 

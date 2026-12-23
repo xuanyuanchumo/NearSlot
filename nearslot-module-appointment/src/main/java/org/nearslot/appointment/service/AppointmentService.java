@@ -77,7 +77,13 @@ public class AppointmentService {
         Long orderId = bookingCore.book(userId, slotId);
         AppointmentOrder created = new AppointmentOrder();
         created.setId(orderId);
-        holdTimeoutTask.scheduleExpire(created, bookingCore.holdSeconds());
+        // 排期失败不撤销已落库的 Hold（低频兜底扫描仍会按 holdExpiresAt 回收），
+        // 只记录告警；绝不能因此把一次成功的下单回报为失败。
+        try {
+            holdTimeoutTask.scheduleExpire(created, bookingCore.holdSeconds());
+        } catch (RuntimeException e) {
+            log.error("Hold 超时消息投递失败，依赖兜底扫描回收 orderId={} slotId={}", orderId, slotId, e);
+        }
         return orderId;
     }
 
@@ -143,13 +149,26 @@ public class AppointmentService {
             throw new BaseException(BaseCode.INTERNAL_ERROR, "当前状态不可取消");
         }
 
+        // 资金语义（审计修复）：PENDING 是未支付 Hold，取消直接释放库存；
+        // CONFIRMED 表示已支付成功，此时取消必须先走退款（置 REFUNDED + 记退款对账），
+        // 不能直接置 CANCELLED 让"已付款订单"消失且无退款记录。
+        boolean paid = o.getStatus() == OrderStatus.CONFIRMED.getCode();
+        int targetStatus = paid ? OrderStatus.REFUNDED.getCode() : OrderStatus.CANCELLED.getCode();
         long traceId = IdGenerator.nextId();
-        // 状态 CAS：只允许从 PENDING/CONFIRMED 迁到 CANCELLED。
+        // 状态 CAS：只允许从 PENDING/CONFIRMED 迁到目标态。
         // 原实现直接 updateById（按 id 覆盖），与支付回调并发时会互相覆盖状态。
-        boolean moved = casStatus(orderId, o.getStatus(), OrderStatus.CANCELLED.getCode());
+        boolean moved = casStatus(orderId, o.getStatus(), targetStatus);
         if (!moved) {
             throw new BaseException(BaseCode.INTERNAL_ERROR, "订单状态已被变更，请刷新后重试");
         }
+        if (paid) {
+            log.warn("已支付订单取消转退款，需完成退款对账 orderId={} userId={}", orderId, userId);
+            reconcileService.writeBestEffort(orderId, LogType.RESTORE, true, 0, 0, 0, traceId,
+                "paid order cancelled, refund required");
+        }
+        // 取消即作废核销码（无论时段是否还在；此前 slot==null 的早退分支漏了作废核销码，
+        // 会让「时段被删 → 取消成功 → 核销码仍可核销」留下资损口）。CAS 保证重复取消不会走到这里。
+        voucherService.voidForOrder(orderId);
 
         TimeSlot slot = timeSlotMapper.selectById(o.getSlotId());
         if (slot == null) {
@@ -166,18 +185,28 @@ public class AppointmentService {
 
         BookResult rb = luaService.rollback(userId, o.getSlotId(), o.getServiceStaffId(),
             startTs, endTs, orderId, traceId, 1, capacity);
-        // 回补结果同样入对账日志（成功/失败都记，便于三方互证）
-        reconcileService.writeBestEffort(orderId, LogType.RESTORE, rb.success(),
-            rb.getBeforeQty(), rb.getDeductQty(), rb.getAfterQty(), traceId,
-            rb.success() ? "cancel rollback" : "cancel rollback failed code=" + rb.getCode());
-        log.info("cancel ok userId={} orderId={} traceId={} rollbackSuccess={}",
-            userId, orderId, traceId, rb.success());
+        // BL-ROLLBACK-01：幂等命中（该订单已回补过）时不重复记对账、不重复触发候补提升
+        if (rb.isDuplicated()) {
+            log.info("cancel 回补幂等命中（已回补过），跳过重复处理 orderId={} traceId={}",
+                orderId, traceId);
+        } else {
+            // 回补结果同样入对账日志（成功/失败都记，便于三方互证）
+            reconcileService.writeBestEffort(orderId, LogType.RESTORE, rb.success(),
+                rb.getBeforeQty(), rb.getDeductQty(), rb.getAfterQty(), traceId,
+                rb.success() ? "cancel rollback" : "cancel rollback failed code=" + rb.getCode());
+            log.info("cancel ok userId={} orderId={} traceId={} rollbackSuccess={}",
+                userId, orderId, traceId, rb.success());
+        }
 
-        // FR-6.1：取消后作废核销码，防止"钱退了还能到店核销"
-        voucherService.voidForOrder(orderId);
+        // 库存/技师时间轴回补失败必须让整个取消事务回滚（状态保持原样，用户可重试），
+        // 否则订单已取消/已退款而余量未归还，形成库存泄漏。
+        if (!rb.success()) {
+            log.error("取消回补失败，回滚取消事务 orderId={} code={}", orderId, rb.getCode());
+            throw new BaseException(BaseCode.INTERNAL_ERROR, "取消失败，请稍后重试");
+        }
 
-        // FR-3.2 余量回流：取消后异步提升队首候补（不阻塞取消端点）
-        if (rb.success()) {
+        // FR-3.2 余量回流：取消后异步提升队首候补（不阻塞取消端点）；幂等命中不重复提升
+        if (rb.success() && !rb.isDuplicated()) {
             eventPublisher.publishEvent(new SlotOpenedEvent(o.getSlotId()));
         }
     }

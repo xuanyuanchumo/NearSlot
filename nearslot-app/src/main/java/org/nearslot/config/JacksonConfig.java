@@ -1,7 +1,7 @@
 package org.nearslot.config;
 
-import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.databind.JsonSerializer;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
@@ -10,11 +10,13 @@ import com.fasterxml.jackson.databind.module.SimpleModule;
 import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.fasterxml.jackson.datatype.jsr310.deser.LocalDateTimeDeserializer;
+import com.fasterxml.jackson.datatype.jsr310.ser.LocalDateTimeSerializer;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 import java.io.IOException;
 import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 
@@ -48,16 +50,38 @@ public class JacksonConfig {
 
     @Bean
     public ObjectMapper objectMapper() {
+        // BL-PERF-01（缓存回读对称性修复）：原先 LocalDateTime 输出带 +08:00，
+        // 但反序列化只接受无 offset 的 yyyy-MM-dd'T'HH:mm:ss。CacheManager 用同一
+        // ObjectMapper 序列化/反序列化 POJO（如 Shop 继承 BaseEntity 的 createdAt），
+        // 导致 L2 回读或 getAll 批量回填时抛 DateTimeParseException → 50001。
+        // 现：输出格式不变；反序列化改为同时接受带 offset（ISO_OFFSET_DATE_TIME）
+        // 与历史无 offset 格式（按业务时区 Asia/Shanghai 解释），读回后转回本地墙钟值，
+        // 与写缓存前的值逐字段相等（往返对称）。
+        DateTimeFormatter legacy = DateTimeFormatter.ofPattern(DATE_TIME_PATTERN);
         SimpleModule javaTime = new SimpleModule()
             .addSerializer(LocalDateTime.class, new JsonSerializer<LocalDateTime>() {
                 @Override
                 public void serialize(LocalDateTime value, JsonGenerator gen, SerializerProvider serializers)
                         throws IOException {
+                    // LocalDateTime 本身无 offset：先按业务时区补上 +08:00 再格式化（F-009 契约不变）
                     gen.writeString(value.atZone(SERVER_ZONE).format(OUTPUT_FORMATTER));
                 }
             })
             .addDeserializer(LocalDateTime.class,
-                new LocalDateTimeDeserializer(DateTimeFormatter.ofPattern(DATE_TIME_PATTERN)));
+                new LocalDateTimeDeserializer(OUTPUT_FORMATTER) {
+                    @Override
+                    public LocalDateTime deserialize(com.fasterxml.jackson.core.JsonParser p,
+                                                     com.fasterxml.jackson.databind.DeserializationContext ctxt)
+                            throws IOException {
+                        String text = p.getText().trim();
+                        try {
+                            return LocalDateTime.parse(text, legacy);
+                        } catch (java.time.format.DateTimeParseException ignored) {
+                            // 非旧格式：按带 offset 的 ISO-8601 解析，再转业务时区本地值
+                            return OffsetDateTime.parse(text).atZoneSameInstant(SERVER_ZONE).toLocalDateTime();
+                        }
+                    }
+                });
         SimpleModule longAsString = new SimpleModule()
             .addSerializer(Long.class, ToStringSerializer.instance)
             .addSerializer(Long.TYPE, ToStringSerializer.instance);

@@ -76,7 +76,9 @@ public class AppointmentLuaService {
             List.of(RedisConstants.SLOT_STOCK + slotId,
                     RedisConstants.SLOT_USER + slotId,
                     RedisConstants.SLOT_TRACE + slotId,
-                    RedisConstants.PREFIX + "staff:timeline:" + techId),
+                    RedisConstants.PREFIX + "staff:timeline:" + techId,
+                    // BL-ROLLBACK-01：按 orderId 的幂等占位键，防重复回补超卖
+                    RedisConstants.SLOT_ROLLBACK_GUARD + orderId),
             String.valueOf(userId), String.valueOf(slotId), String.valueOf(techId),
             String.valueOf(startTs), String.valueOf(orderId), String.valueOf(traceId),
             String.valueOf(operate), "86400", String.valueOf(endTs),

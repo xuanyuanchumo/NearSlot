@@ -69,7 +69,10 @@ class PromotionLevelFilterTest {
         when(lockTemplate.withLock(any(), anyLong(), anyLong(), any()))
             .thenAnswer(inv -> ((Supplier<?>) inv.getArgument(3)).get());
         when(bookingCore.holdSeconds()).thenReturn(600L);
+        holdTimeoutTask = mock(HoldTimeoutTask.class);
     }
+
+    private HoldTimeoutTask holdTimeoutTask;
 
     private TimeSlot slot(int minLevel) {
         TimeSlot s = new TimeSlot();
@@ -82,7 +85,7 @@ class PromotionLevelFilterTest {
     /** 构造 PromotionService（构造器顺序严格对齐 @RequiredArgsConstructor）。 */
     private PromotionService promotionWith(UserLevelQuery levelQuery) {
         return new PromotionService(redis, lockTemplate, slotMapper, levelQuery, bookingCore,
-            new org.nearslot.appointment.config.AppointmentProperties());
+            holdTimeoutTask, new org.nearslot.appointment.config.AppointmentProperties());
     }
 
     // ---------- 入队等级过滤 ----------
@@ -175,7 +178,8 @@ class PromotionLevelFilterTest {
         when(zsetOps.range(anyString(), eq(0L), eq(0L)))
             .thenReturn(new LinkedHashSet<>(List.of("1001")))
             .thenReturn(new LinkedHashSet<>(List.of("1002")));
-        when(bookingCore.book(1001L, SLOT_ID)).thenThrow(new BaseException(BaseCode.SLOT_NO_STOCK));
+        // 真实内核 SlotBookingCore 会把 Lua 返回码 10005 原样透传为 BaseException(LUA_NO_STOCK)
+        when(bookingCore.book(1001L, SLOT_ID)).thenThrow(new BaseException(BaseCode.LUA_NO_STOCK));
         when(bookingCore.book(1002L, SLOT_ID)).thenReturn(9002L);
         promotion = promotionWith(uid -> 1);
 
@@ -194,5 +198,112 @@ class PromotionLevelFilterTest {
         promotion = promotionWith(uid -> 10);
 
         assertNull(promotion.promoteNext(SLOT_ID));
+    }
+
+    // ---------- BL-WAIT-01：按真实 Lua 码表分流 + 暂时性失败不阻塞后续事件 ----------
+
+    @Test
+    @DisplayName("BL-WAIT-01：10002（未开始）属暂时性失败 -> 保留队首、本轮停止，绝不出队")
+    void transientNotStartedKeepsCandidate() {
+        when(slotMapper.selectById(SLOT_ID)).thenReturn(slot(0));
+        when(zsetOps.range(anyString(), eq(0L), eq(0L)))
+            .thenReturn(new LinkedHashSet<>(List.of("1001")));
+        when(bookingCore.book(1001L, SLOT_ID))
+            .thenThrow(new BaseException(BaseCode.LUA_NOT_STARTED));
+        promotion = promotionWith(uid -> 10);
+
+        assertNull(promotion.promoteNext(SLOT_ID));
+
+        verify(zsetOps, never()).remove(anyString(), anyString());
+        verify(setOps, never()).remove(anyString(), anyString());
+        verify(hashOps, never()).delete(anyString(), any());
+        verify(hashOps, never()).put(anyString(), anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("BL-WAIT-01：10003（已结束）保留候选；10004（无库存键）也保留待恢复")
+    void transientEndedAndMissingStockKeyKeepCandidate() {
+        when(slotMapper.selectById(SLOT_ID)).thenReturn(slot(0));
+        when(zsetOps.range(anyString(), eq(0L), eq(0L)))
+            .thenReturn(new LinkedHashSet<>(List.of("1001")));
+        when(bookingCore.book(1001L, SLOT_ID))
+            .thenThrow(new BaseException(BaseCode.LUA_ENDED))
+            .thenThrow(new BaseException(BaseCode.LUA_NO_STOCK_KEY));
+        promotion = promotionWith(uid -> 10);
+
+        assertNull(promotion.promoteNext(SLOT_ID));
+        assertNull(promotion.promoteNext(SLOT_ID));
+
+        verify(zsetOps, never()).remove(anyString(), anyString());
+        verify(bookingCore, times(2)).book(1001L, SLOT_ID);
+    }
+
+    @Test
+    @DisplayName("BL-WAIT-01：10005/10006/50103 属终态失败 -> 出队并继续下一位")
+    void terminalFailuresDropAndContinue() {
+        when(slotMapper.selectById(SLOT_ID)).thenReturn(slot(0));
+        when(zsetOps.range(anyString(), eq(0L), eq(0L)))
+            .thenReturn(new LinkedHashSet<>(List.of("1001")))
+            .thenReturn(new LinkedHashSet<>(List.of("1002")))
+            .thenReturn(new LinkedHashSet<>(List.of("1003")))
+            .thenReturn(new LinkedHashSet<>(List.of("1004")));
+        when(bookingCore.book(1001L, SLOT_ID)).thenThrow(new BaseException(BaseCode.LUA_NO_STOCK));
+        when(bookingCore.book(1002L, SLOT_ID)).thenThrow(new BaseException(BaseCode.LUA_DUPLICATE));
+        when(bookingCore.book(1003L, SLOT_ID)).thenThrow(new BaseException(BaseCode.SLOT_CLOSED));
+        when(bookingCore.book(1004L, SLOT_ID)).thenReturn(9004L);
+        promotion = promotionWith(uid -> 10);
+
+        assertEquals(1004L, promotion.promoteNext(SLOT_ID));
+
+        verify(zsetOps).remove(eq(RedisConstants.SUBSCRIBE_ZSET + SLOT_ID), eq("1001"));
+        verify(zsetOps).remove(eq(RedisConstants.SUBSCRIBE_ZSET + SLOT_ID), eq("1002"));
+        verify(zsetOps).remove(eq(RedisConstants.SUBSCRIBE_ZSET + SLOT_ID), eq("1003"));
+        verify(hashOps).put(eq(RedisConstants.SUBSCRIBE_STATUS + SLOT_ID), eq("1004"),
+            eq(String.valueOf(WaitlistService.STATUS_SUCCESS)));
+    }
+
+    @Test
+    @DisplayName("BL-WAIT-01：终态失败码表与 Lua 一致（50101/50102 不是终态）")
+    void terminalCodeTableMatchesLua() {
+        promotion = promotionWith(uid -> 10);
+        assertTrue(promotion.isTerminalFailure(BaseCode.LUA_NO_STOCK.getCode()));
+        assertTrue(promotion.isTerminalFailure(BaseCode.LUA_DUPLICATE.getCode()));
+        assertTrue(promotion.isTerminalFailure(BaseCode.SLOT_CLOSED.getCode()));
+        assertFalse(promotion.isTerminalFailure(BaseCode.SLOT_NO_STOCK.getCode()));
+        assertFalse(promotion.isTerminalFailure(BaseCode.SLOT_DUPLICATE.getCode()));
+        assertFalse(promotion.isTerminalFailure(BaseCode.LUA_NOT_STARTED.getCode()));
+        assertFalse(promotion.isTerminalFailure(BaseCode.LUA_ENDED.getCode()));
+        assertFalse(promotion.isTerminalFailure(BaseCode.LUA_NO_STOCK_KEY.getCode()));
+    }
+
+    @Test
+    @DisplayName("BL-WAIT-01：脏成员（非数字 userId）被剔除，不阻断整队提升")
+    void dirtyMemberIsSkipped() {
+        when(slotMapper.selectById(SLOT_ID)).thenReturn(slot(0));
+        when(zsetOps.range(anyString(), eq(0L), eq(0L)))
+            .thenReturn(new LinkedHashSet<>(List.of("not-a-number")))
+            .thenReturn(new LinkedHashSet<>(List.of("1001")));
+        when(bookingCore.book(1001L, SLOT_ID)).thenReturn(9001L);
+        promotion = promotionWith(uid -> 10);
+
+        assertEquals(1001L, promotion.promoteNext(SLOT_ID));
+        verify(zsetOps).remove(eq(RedisConstants.SUBSCRIBE_ZSET + SLOT_ID), eq("not-a-number"));
+    }
+
+    @Test
+    @DisplayName("BL-WAIT-01：提升建单成功后必须排期 Hold 超时；排期失败不回滚已成功提升")
+    void promotedOrderSchedulesHoldExpiry() {
+        when(slotMapper.selectById(SLOT_ID)).thenReturn(slot(0));
+        when(zsetOps.range(anyString(), eq(0L), eq(0L)))
+            .thenReturn(new LinkedHashSet<>(List.of("1001")));
+        when(bookingCore.book(1001L, SLOT_ID)).thenReturn(9001L);
+        doThrow(new IllegalStateException("redis down"))
+            .when(holdTimeoutTask).scheduleExpire(any(), anyLong());
+        promotion = promotionWith(uid -> 10);
+
+        assertEquals(1001L, promotion.promoteNext(SLOT_ID));
+        verify(holdTimeoutTask).scheduleExpire(argThat(o -> o.getId().equals(9001L)), eq(600L));
+        verify(hashOps).put(eq(RedisConstants.SUBSCRIBE_STATUS + SLOT_ID), eq("1001"),
+            eq(String.valueOf(WaitlistService.STATUS_SUCCESS)));
     }
 }

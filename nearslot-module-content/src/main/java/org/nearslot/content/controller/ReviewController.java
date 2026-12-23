@@ -39,6 +39,16 @@ public class ReviewController {
             req.getAnonymous() != null && req.getAnonymous()));
     }
 
+    /** 分页参数统一夹取（防 size=0 除零 / 超大页拖垮 DB）：page>=1，size∈[1,50]。 */
+    private static long normPage(Long page) {
+        return page == null || page < 1 ? 1 : page;
+    }
+
+    private static long normSize(Long size) {
+        if (size == null || size < 1) return 10;
+        return Math.min(size, 50);
+    }
+
     @Operation(summary = "撤回评价", description = "仅本人；会回滚技师评分聚合")
     @DeleteMapping("/{id}")
     public Result<Void> delete(@PathVariable("id") Long id) {
@@ -61,7 +71,7 @@ public class ReviewController {
             @RequestParam(value = "page", required = false) Long page,
             @RequestParam(value = "size", required = false) Long size) {
         return Result.ok(reviewService.listByTechnician(UserHolder.get(), technicianId,
-            page == null ? 1 : page, size == null ? 10 : size));
+            normPage(page), normSize(size)));
     }
 
     @Operation(summary = "技师评分概况", description = "均分与条数（公开）")
@@ -77,7 +87,7 @@ public class ReviewController {
             @RequestParam(value = "page", required = false) Long page,
             @RequestParam(value = "size", required = false) Long size) {
         return Result.ok(reviewService.listByShop(UserHolder.get(), shopId,
-            page == null ? 1 : page, size == null ? 10 : size));
+            normPage(page), normSize(size)));
     }
 
     @Operation(summary = "我的评价")
@@ -86,7 +96,7 @@ public class ReviewController {
             @RequestParam(value = "page", required = false) Long page,
             @RequestParam(value = "size", required = false) Long size) {
         return Result.ok(reviewService.mine(UserHolder.get(),
-            page == null ? 1 : page, size == null ? 10 : size));
+            normPage(page), normSize(size)));
     }
 
     /** 提交评价请求体。 */

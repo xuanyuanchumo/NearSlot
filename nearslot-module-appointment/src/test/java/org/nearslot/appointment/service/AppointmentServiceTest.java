@@ -173,6 +173,19 @@ class AppointmentServiceTest {
         assertEquals(ORDER_ID, captor.getValue().getId());
     }
 
+    @Test
+    @DisplayName("book: Hold 排期投递失败不影响已成功落单（由低频兜底扫描回收）")
+    void bookSucceedsEvenIfHoldSchedulingFails() {
+        when(timeSlotMapper.selectById(SLOT_ID)).thenReturn(slot(1, 0));
+        when(bookingCore.book(USER_ID, SLOT_ID)).thenReturn(ORDER_ID);
+        when(bookingCore.holdSeconds()).thenReturn(600L);
+        doThrow(new IllegalStateException("delay queue down"))
+            .when(holdTimeoutTask).scheduleExpire(any(AppointmentOrder.class), anyLong());
+
+        assertEquals(ORDER_ID, service.book(USER_ID, SLOT_ID));
+        verify(holdTimeoutTask).scheduleExpire(any(AppointmentOrder.class), eq(600L));
+    }
+
     // ------------------------------------------------------------------ queryOrder()
 
     @Test
@@ -293,7 +306,7 @@ class AppointmentServiceTest {
     }
 
     @Test
-    @DisplayName("cancel: 回补失败 -> 仍写对账日志但不提升候补")
+    @DisplayName("cancel: 回补失败 -> 异常上抛（事务回滚）且仍写失败对账日志、不提升候补")
     void cancelRollbackFailedStillLogs() {
         when(orderMapper.selectById(ORDER_ID)).thenReturn(order(OrderStatus.PENDING.getCode(), USER_ID));
         when(orderMapper.update(any(), any())).thenReturn(1);
@@ -301,10 +314,30 @@ class AppointmentServiceTest {
         when(luaService.rollback(anyLong(), anyLong(), anyLong(), anyLong(), anyLong(), anyLong(),
             anyLong(), anyInt(), anyInt())).thenReturn(luaResult(10004));
 
-        service.cancel(USER_ID, ORDER_ID);
+        assertThrows(BaseException.class, () -> service.cancel(USER_ID, ORDER_ID));
 
         verify(eventPublisher, never()).publishEvent(any());
         verify(reconcileService).writeBestEffort(eq(ORDER_ID), eq(LogType.RESTORE), eq(false),
             anyInt(), anyInt(), anyInt(), anyLong(), anyString());
+    }
+
+    @Test
+    @DisplayName("审计修复：已支付订单取消 -> 状态迁 REFUNDED 并写退款对账（不能无声变 CANCELLED）")
+    void cancelPaidOrderMovesToRefundedAndLogsRefund() {
+        when(orderMapper.selectById(ORDER_ID)).thenReturn(order(OrderStatus.CONFIRMED.getCode(), USER_ID));
+        org.mockito.ArgumentCaptor<com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<AppointmentOrder>> cap =
+            org.mockito.ArgumentCaptor.forClass(com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper.class);
+        when(orderMapper.update(isNull(), any())).thenReturn(1);
+        when(timeSlotMapper.selectById(SLOT_ID)).thenReturn(slot(1, 0));
+        when(luaService.rollback(anyLong(), anyLong(), anyLong(), anyLong(), anyLong(), anyLong(),
+            anyLong(), anyInt(), anyInt())).thenReturn(luaResult(200));
+
+        service.cancel(USER_ID, ORDER_ID);
+
+        verify(orderMapper).update(isNull(), cap.capture());
+        assertTrue(cap.getValue().getSqlSet().contains("status"), "CAS 必须写入目标状态");
+        verify(reconcileService).writeBestEffort(eq(ORDER_ID), eq(LogType.RESTORE), eq(true),
+            anyInt(), anyInt(), anyInt(), anyLong(), contains("refund required"));
+        verify(voucherService).voidForOrder(ORDER_ID);
     }
 }

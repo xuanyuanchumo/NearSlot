@@ -21,17 +21,19 @@
 | 规则 | 强制点 |
 |---|---|
 | 业务策略值不得写成 `static final` 常量（ADR-030），走 `@ConfigurationProperties` | Code Review + `docs/standards/coding.md` |
-| 模块间不得直接依赖，跨域走 `common/api` 契约（C-ARCH-01） | `ArchitectureRulesTest`（在 `nearslot-app`，能看到全部模块） |
+| 模块间不得直接依赖，跨域走 `common/api` 契约（C-ARCH-01） | `ArchitectureRulesTest`（在 `nearslot-app`，能看到全部模块；含 8 模块两两隔离 + 合成违规负向探针） |
 | MyBatis-Plus 的 lambda wrapper 只用于**有 Spring 上下文**的路径；能被单测覆盖的服务用字符串列名 | 单测能跑通即证明 |
 | 文件写入不得拼接用户提供的路径/文件名（ADR-031） | `LocalFileStorageTest` |
 | 新增表/列必须写**幂等**迁移脚本（`information_schema` 守卫），文件名两位零填充 | 空库重放 12 个脚本零报错 |
+| 文中/注释/CI 引用的 `ADR-\d+` 必须在 decisions.md 有同名章节（BL-PROC-08 C7） | `check_docs.py` C7（本地）/ CI `fake-gate-guard`（代码仓，经 `adr-ids.txt` 镜像） |
+| `application*.yaml` 的 `nearslot.*` 配置键必须有生产代码消费方（BL-PROC-08 C8） | `check_docs.py` C8 / `check_docs.py . --config-only`（CI `fake-gate-guard`） |
 
 ## 3. 验证时（必须，禁止伪造）
 
 | 规则 | 强制点 |
 |---|---|
 | 构建必须 clean：`bash scripts/dev/build.sh`（增量编译曾多次导致"改了没生效"） | 该脚本本身强制 clean |
-| 涉及 Redis/MySQL 的行为，必须在**真实中间件**（Docker）上跑过，不能只用 mock | E2E 脚本落在 `scripts/dev/verify_*.sh` |
+| 涉及 Redis/MySQL 的行为，必须在**真实中间件**（Docker）上跑过，不能只用 mock | E2E 脚本落在 `scripts/dev/verify_*.sh`（BL-PROC-08.3 起：全部带失败退出语义，失败必非零） |
 | 覆盖率 ≥ 80% | CI `build` job 阈值失败（见 `ci-cd.yml`） |
 | 文档门禁通过 | `.husky/pre-commit` → `scripts/docs/check_docs.py`（docs 为独立仓库，不进代码仓 CI） |
 

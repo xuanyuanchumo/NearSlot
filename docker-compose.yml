@@ -41,6 +41,21 @@ services:
     image: nearslot-app:local
     build: .
     env_file: .env
+    # BL-DEP-01：容器内 localhost 指容器自身 —— 必须覆盖为 compose 服务名；
+    # （.env 的 host 值为 jar 直跑形态，此处显式覆盖而非改 .env，两种形态互不干扰）
+    environment:
+      MYSQL_HOST: mysql
+      REDIS_HOST: redis
+      RABBITMQ_HOST: rabbitmq
+      # verify profile 的 yaml 把 redis/rabbitmq host 硬编码 localhost（Spring 占位符
+      # 只对部分属性生效），这里用 relaxed-binding 全量覆盖（容器内服务名 + 内部端口）
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PORT: 6379
+      SPRING_RABBITMQ_HOST: rabbitmq
+      SPRING_RABBITMQ_PORT: 5672
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/nearslot?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false
+      SPRING_PROFILES_ACTIVE: verify
+      MYSQL_PORT: 3306
     depends_on:
       mysql: { condition: service_healthy }
       redis: { condition: service_healthy }
@@ -57,6 +72,18 @@ services:
       timeout: 5s
       start_period: 60s
       retries: 5
+    networks: [nearslot-net]
+
+  # MinIO 对象存储（BL-MEDIA-03）：S3FileStorageLiveTest 依赖；
+  # profiles=media 隔离——默认 up 不启动，docker compose --profile media up 启用
+  fw-minio:
+    image: swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: nearslot
+      MINIO_ROOT_PASSWORD: nearslot-dev-123
+    ports: ["9000:9000", "9001:9001"]
+    volumes: ["minio-data:/data"]
     networks: [nearslot-net]
 
   # 前端（ADR-015 前后端分离）：Nginx 托管 Vue3 静态资源 + 反代 /api
@@ -108,3 +135,4 @@ networks:
 volumes:
   prometheus-data:
   grafana-data:
+  minio-data:

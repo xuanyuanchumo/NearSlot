@@ -13,6 +13,12 @@ on:
   push: { branches: [main, develop] }
   pull_request: {}
 
+# BL-PROC-08 假门禁防复发门禁：
+#  - C7 ADR 引用防漂移（引用必须能在 docs/architecture/decisions.md 找到同名章节）
+#  - C8 配置消费方防死接线（nearslot.* 配置键必须有生产代码消费方）
+# 两个检查只依赖 Python 标准库 + PyYAML，无需 Java/中间件，放最快 job 里失败。
+# 历史依据：第 4 次假门禁（ADR-030/031/032 被引用却不存在）+ 配置死接线 blocker。
+
 permissions:
   contents: read
   pull-requests: read
@@ -32,6 +38,58 @@ env:
 
 # docs/ 是独立私有仓库（NearSlot-docs），不在本仓库内；文档门禁由 .husky/pre-commit 承担。
 jobs:
+  fake-gate-guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.11' }
+      - name: 安装 PyYAML（C8 解析 YAML 需要）
+        run: pip install pyyaml
+      - name: C8 配置消费方门禁（--config-only：docs 独立仓库不在本工作树）
+        run: python scripts/docs/check_docs.py . --config-only
+      - name: C7 ADR 引用一致性门禁（用 checkout 的 decisions.md 镜像校验）
+        run: |
+          # 文档仓私有且不在代码仓内：CI 无法拿到 decisions.md 全文，
+          # 退而求其次校验「引用集合 ⊆ 历史上出现过的 ADR 编号集合」——
+          # 该集合由 docs 仓 pre-push 时生成的镜像文件提供；镜像缺失则提示维护义务。
+          if [ ! -f scripts/docs/adr-ids.txt ]; then
+            echo "::warning::scripts/docs/adr-ids.txt 缺失，跳过 C7（请在 docs 仓运行 scripts/docs/export_adr_ids.py 重新生成）"
+            exit 0
+          fi
+          python3 - <<'PY'
+          import re, sys
+          from pathlib import Path
+          defined = {l.strip() for l in Path('scripts/docs/adr-ids.txt').read_text(encoding='utf-8').splitlines() if l.strip()}
+          if not defined:
+              print("::error::adr-ids.txt 为空"); sys.exit(1)
+          unknown = set()
+          scanned = 0
+          targets = [Path('AGENTS.md')] + list(Path('.github').rglob('*')) + list(Path('scripts').rglob('*.sh'))
+          for base in Path('.').iterdir():
+              src = base / 'src'
+              if base.is_dir() and src.exists():
+                  targets.extend(p for p in base.rglob('*.java') if 'target' not in p.parts)
+          for p in targets:
+              if not p.is_file():
+                  continue
+              scanned += 1
+              try:
+                  text = p.read_text(encoding='utf-8')
+              except (OSError, UnicodeDecodeError):
+                  continue
+              for num in set(re.findall(r'ADR-(\d{3})\b', text)):
+                  if num not in defined:
+                      unknown.add(f'{p}: ADR-{num}')
+          if unknown:
+              print('::error::以下 ADR 引用在 adr-ids.txt 中不存在（假门禁第 4 次复发的模式）：')
+              for u in sorted(unknown):
+                  print('  -', u)
+              sys.exit(1)
+          print(f'C7 ADR 引用一致（扫描 {scanned} 文件，定义 {len(defined)} 个 ADR）')
+          PY
+
   build:
     runs-on: ubuntu-latest
     steps:
@@ -64,6 +122,16 @@ jobs:
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as s:
               s.write(f"## 覆盖率\n\n行覆盖 **{line}%**（{tot[0]}/{tot[1]}）\n")
           PY
+      - name: 构建产物新鲜度门禁（BL-BUILD-01：改码未构建/构建跳过必红）
+        run: python3 scripts/dev/check_freshness.py --quiet
+      - name: 迁移双轨一致性门禁（BL-DB-01 收尾：V 迁移与存档防漂移）
+        run: bash scripts/dev/check_migration_parity.sh
+      - name: 前端测试（BL-FE-04：vitest 组件+utils，防前端回归）
+        run: |
+          cd nearslot-web
+          corepack enable pnpm >/dev/null 2>&1 || npm i -g pnpm >/dev/null
+          pnpm install --frozen-lockfile
+          npm run test
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: jacoco-reports, path: '*/target/site/jacoco/', retention-days: 7 }

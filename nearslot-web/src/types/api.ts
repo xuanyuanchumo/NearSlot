@@ -204,6 +204,8 @@ export interface AgentErrorEvent {
   type: "error";
   code: number | string;
   error: string;
+  /** 后端是否建议重连（BL-AI-02 对齐：error.retryable） */
+  retryable?: boolean;
 }
 
 /** confirm：高风险工具需人工审批，确认后 POST /agent/conversations/{id}/confirm 续流 */

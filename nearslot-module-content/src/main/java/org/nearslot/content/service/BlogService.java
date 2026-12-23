@@ -46,6 +46,12 @@ public class BlogService {
     private final StringRedisTemplate redis;
     /** 内容域策略（大 V 阈值、缓存 TTL 等）外置到 `nearslot.content.*`。 */
     private final org.nearslot.content.config.ContentProperties props;
+    /** 多级缓存（BL-CONTENT-02）：点赞态 L1(Caffeine)+L2(Redis)，消除热点 key 读放大。 */
+    private final org.nearslot.framework.cache.CacheManager cacheManager;
+    /** 站内通知（BL-OPS-02）：点赞通知作者。 */
+    private final NotifyService notifyService;
+    /** 敏感词过滤（BL-CONTENT-03）：DFA 词库在 framework，命中即拒。 */
+    private final org.nearslot.framework.security.SensitiveWordFilter sensitiveWordFilter;
 
     /**
      * 发布笔记（履约驱动）。
@@ -56,6 +62,13 @@ public class BlogService {
     public Long publish(Long userId, Long orderId, String title, String content, String images) {
         if (content == null || content.isBlank()) {
             throw new BaseException(BaseCode.BAD_REQUEST, "笔记内容不能为空");
+        }
+        // BL-CONTENT-03：敏感词校验（命中即拒 + 命中词留痕日志；不做静默截断）
+        var hits = sensitiveWordFilter.findHits(title + "\n" + content);
+        if (!hits.isEmpty()) {
+            log.warn("笔记发布命中敏感词 userId={} orderId={} hits={}", userId, orderId, hits);
+            throw new BaseException(BaseCode.BAD_REQUEST,
+                "内容包含违规词汇，请修改后重试");
         }
         // ADR-026：只有本人已完成订单才能发笔记
         if (!completedOrderQuery.isCompletedBy(userId, orderId)) {
@@ -122,7 +135,11 @@ public class BlogService {
     @Transactional(rollbackFor = Exception.class)
     public boolean like(Long userId, Long blogId) {
         Blog blog = blogMapper.selectById(blogId);
-        if (blog == null) throw new BaseException(BaseCode.NOT_FOUND, "笔记不存在");
+        // 审计修复：已下架（status=2）的笔记此前仍可点赞/取消点赞并累加计数；
+        // 与 detail/comment 的「仅 status=1 可交互」保持一致，下架内容只读不可互动。
+        if (blog == null || blog.getStatus() == null || blog.getStatus() != 1) {
+            throw new BaseException(BaseCode.NOT_FOUND, "笔记不存在");
+        }
         // 用 Set 判重而不是查 DB：点赞是高并发读+写混合场景
         Long added = redis.opsForSet().add(LIKE_KEY + blogId, String.valueOf(userId));
         if (added == null || added == 0) {
@@ -137,6 +154,13 @@ public class BlogService {
             new com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<UserSocialStat>()
                 .eq("user_id", blog.getUserId())
                 .setSql("liked_received = liked_received + 1"));
+        // BL-CONTENT-02：点赞态变化必须失效 L1+L2，否则缓存窗口内读到旧态
+        cacheManager.invalidate(likeCacheKey(userId, blogId));
+        // BL-OPS-02：通知作者（自己给自己点赞不通知）；旁路 fail-open
+        if (!userId.equals(blog.getUserId())) {
+            notifyService.notify(blog.getUserId(), "like", "收到新的点赞",
+                "你的笔记《" + (blog.getTitle() == null ? "" : blog.getTitle()) + "》收到新的点赞", blogId);
+        }
         return true;
     }
 
@@ -144,9 +168,13 @@ public class BlogService {
     @Transactional(rollbackFor = Exception.class)
     public boolean unlike(Long userId, Long blogId) {
         Blog blog = blogMapper.selectById(blogId);
-        if (blog == null) throw new BaseException(BaseCode.NOT_FOUND, "笔记不存在");
+        if (blog == null || blog.getStatus() == null || blog.getStatus() != 1) {
+            throw new BaseException(BaseCode.NOT_FOUND, "笔记不存在");
+        }
         Long removed = redis.opsForSet().remove(LIKE_KEY + blogId, String.valueOf(userId));
         if (removed == null || removed == 0) return false;
+        // BL-CONTENT-02：取消点赞同样失效点赞态缓存
+        cacheManager.invalidate(likeCacheKey(userId, blogId));
         // 用 GREATEST 防负数（并发取消可能重复减）
         blogMapper.update(null,
             new com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<Blog>()
@@ -159,11 +187,27 @@ public class BlogService {
         return true;
     }
 
-    /** 是否已点赞（读 Redis Set，不查 DB）。 */
+    /** 点赞态缓存 key（BL-CONTENT-02）：L1/L2 均走该 key，点赞/取消时失效。 */
+    private String likeCacheKey(Long userId, Long blogId) {
+        return RedisConstants.PREFIX + "blog:like:cached:" + userId + ":" + blogId;
+    }
+
+    /**
+     * 是否已点赞（BL-CONTENT-02）：经多级缓存读——
+     * L1 Caffeine 命中零网络；L2 Redis 命中免 SISMEMBER；loader 才回源 Set。
+     * TTL 取 `nearslot.content.relation-cache-hours`（CacheManager 内部再叠雪崩抖动）。
+     * 热点笔记列表页此前每行一次 SISMEMBER，20 条 = 20 次 Redis 往返，读放大由此消除。
+     */
     public boolean isLiked(Long userId, Long blogId) {
         if (userId == null) return false;
-        return Boolean.TRUE.equals(
-            redis.opsForSet().isMember(LIKE_KEY + blogId, String.valueOf(userId)));
+        Boolean cached = cacheManager.get(likeCacheKey(userId, blogId), Boolean.class,
+            k -> {
+                boolean v = Boolean.TRUE.equals(
+                    redis.opsForSet().isMember(LIKE_KEY + blogId, String.valueOf(userId)));
+                return v;
+            },
+            props.getRelationCacheHours() * 3600L);
+        return Boolean.TRUE.equals(cached);
     }
 
     /** 笔记详情（含点赞态）。 */
@@ -190,6 +234,11 @@ public class BlogService {
 
     /** 我的笔记。 */
     public PageResult<Map<String, Object>> mine(Long userId, long page, long size) {
+        // BL-AUTH-02：私有列表必须有登录态（拦截器已拦 401，这里再做服务层兜底，
+        // 防止未来有人绕过拦截器直接调用时把 null 当条件查出空页/误数据）。
+        if (userId == null) {
+            throw new BaseException(BaseCode.UNAUTHORIZED, "请先登录");
+        }
         var q = com.baomidou.mybatisplus.core.toolkit.Wrappers.<Blog>lambdaQuery()
             .eq(Blog::getUserId, userId)
             .orderByDesc(Blog::getId);

@@ -11,7 +11,10 @@
  * - plan 每轮全量替换任务清单；
  * - confirm 表示暂停等待人工审批，需 POST confirm 接口续流；
  * - EOF（reader.done）即结束，兼容历史 DONE 事件但服务端不再发送；
- * - 断线重连带 Last-Event-ID 增量补发，最多 3 次指数退避（1s / 2s / 4s）。
+ * - 断线重连：网络异常/5xx 按 1s/2s/4s 指数退避最多 3 次；
+ *   BL-FE-06 客户端闭环：服务端每次重跑 seq 从 1 开始，因此本客户端按「事件序号 + 事件类型」
+ *   做幂等去重（重连后已处理过的帧直接丢弃，不重复触发 onEvent/onText/onError），
+ *   防止重复渲染与非幂等回调被重放。服务端按 Last-Event-ID 增量续传为后续优化项（BL-FE-06 剩余）。
  */
 import { buildAuthHeaders } from "@/utils/auth";
 import { tryParseJsonBig } from "@/utils/json";
@@ -163,6 +166,7 @@ function normalizeEvent(frame: RawSseFrame): AgentEvent | null {
         tasks: Array.isArray(record.tasks) ? (record.tasks as never[]) : [],
       };
     case "progress":
+      // 后端契约：{type, step:{taskId,toolName,status}, message}（BL-AI-02 对齐）
       return {
         type: "progress",
         stage: record.stage as never,
@@ -170,15 +174,19 @@ function normalizeEvent(frame: RawSseFrame): AgentEvent | null {
         message: typeof record.message === "string" ? record.message : undefined,
       };
     case "error":
+      // 后端契约：{type, code, message, retryable}（BL-AI-02 对齐）
       return {
         type: "error",
         code: (record.code as number | string) ?? "SSE_ERROR",
         error: String(record.error ?? record.message ?? "AI 助手执行失败"),
+        retryable: record.retryable === true,
       };
     case "confirm":
+      // 后端契约：{type, confirmId, tool, reason, ttlSeconds}（BL-AI-02 对齐；
+      // 旧字段 confirmToken 保留兼容）
       return {
         type: "confirm",
-        confirmId: String(record.confirmId ?? ""),
+        confirmId: String(record.confirmId ?? record.confirmToken ?? ""),
         tool: String(record.tool ?? ""),
         reason: typeof record.reason === "string" ? record.reason : undefined,
         arguments: (record.arguments as Record<string, unknown>) ?? {},
@@ -208,6 +216,9 @@ export class SseClient {
   private finished = false;
 
   private currentStatus: SseStatus = "idle";
+
+  /** BL-FE-06：本会话已分发过的事件指纹（type + seq），重连重放时去重。 */
+  private seenEvents = new Set<string>();
 
   get status(): SseStatus {
     return this.currentStatus;
@@ -241,6 +252,7 @@ export class SseClient {
     this.retries = 0;
     this.lastEventId = options.lastEventId ?? "";
     this.conversationId = options.conversationId ?? "";
+    this.seenEvents = new Set();
 
     await this.attempt(options);
   }
@@ -369,10 +381,21 @@ export class SseClient {
     }
   }
 
-  /** 分发单个已解析事件 */
+  /** 分发单个已解析事件（BL-FE-06：按 type+seq 去重，重连重放不再重复触发副作用） */
   private dispatch(frame: RawSseFrame): void {
     const event = normalizeEvent(frame);
     if (!event) return;
+
+    // 只有带明确 seq 的事件才可去重；无 seq 的旧格式帧按原样分发。
+    // 一次解析同时拿到序号，避免对同一帧重复 JSON 解析。
+    const parsed = tryParseJsonBig<Record<string, unknown>>(frame.data.trim());
+    const rawSeq = parsed && typeof parsed === "object" ? parsed.seq : undefined;
+    const seq = typeof rawSeq === "number" || typeof rawSeq === "string" ? String(rawSeq) : "";
+    if (seq) {
+      const fingerprint = `${event.type}:${seq}`;
+      if (this.seenEvents.has(fingerprint)) return;
+      this.seenEvents.add(fingerprint);
+    }
 
     if (event.type === "meta") {
       this.conversationId = event.conversationId;

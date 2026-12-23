@@ -23,6 +23,10 @@ public class CommentService {
 
     private final BlogCommentMapper commentMapper;
     private final BlogMapper blogMapper;
+    /** 站内通知（BL-OPS-02）：评论通知作者/被回复人。 */
+    private final NotifyService notifyService;
+    /** 敏感词过滤（BL-CONTENT-03）。 */
+    private final org.nearslot.framework.security.SensitiveWordFilter sensitiveWordFilter;
 
     /** 发表评论（parentId 非空即楼中楼回复）。 */
     @Transactional(rollbackFor = Exception.class)
@@ -33,14 +37,22 @@ public class CommentService {
         if (content.length() > 1024) {
             throw new BaseException(BaseCode.BAD_REQUEST, "评论过长（最多 1024 字）");
         }
+        // BL-CONTENT-03：敏感词校验（命中即拒 + 留痕日志）
+        var hits = sensitiveWordFilter.findHits(content);
+        if (!hits.isEmpty()) {
+            log.warn("评论命中敏感词 userId={} blogId={} hits={}", userId, blogId, hits);
+            throw new BaseException(BaseCode.BAD_REQUEST, "评论包含违规词汇，请修改后重试");
+        }
         Blog blog = blogMapper.selectById(blogId);
         if (blog == null || blog.getStatus() == null || blog.getStatus() != 1) {
             throw new BaseException(BaseCode.NOT_FOUND, "笔记不存在");
         }
         if (parentId != null) {
             BlogComment parent = commentMapper.selectById(parentId);
-            if (parent == null || !parent.getBlogId().equals(blogId)) {
-                throw new BaseException(BaseCode.BAD_REQUEST, "回复的评论不属于该笔记");
+            // 被回复的评论必须属于同一笔记且仍处于正常态（已删除/被下架的评论不可再被回复）
+            if (parent == null || !parent.getBlogId().equals(blogId)
+                || parent.getStatus() == null || parent.getStatus() != 1) {
+                throw new BaseException(BaseCode.BAD_REQUEST, "回复的评论不属于该笔记或已删除");
             }
         }
         BlogComment c = new BlogComment();
@@ -56,6 +68,19 @@ public class CommentService {
             new com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<Blog>()
                 .eq("id", blogId)
                 .setSql("comments = comments + 1"));
+        // BL-OPS-02：通知笔记作者（自评论不通知）；楼中楼回复时同时通知父评论人
+        if (!userId.equals(blog.getUserId())) {
+            notifyService.notify(blog.getUserId(), "comment", "笔记收到新评论",
+                "你的笔记收到新评论：" + (content.length() > 60 ? content.substring(0, 60) + "…" : content), blogId);
+        }
+        if (parentId != null) {
+            BlogComment parent = commentMapper.selectById(parentId);
+            if (parent != null && !parent.getUserId().equals(userId)
+                && !parent.getUserId().equals(blog.getUserId())) {
+                notifyService.notify(parent.getUserId(), "comment", "你的评论收到回复",
+                    "有人回复了你的评论：" + (content.length() > 60 ? content.substring(0, 60) + "…" : content), blogId);
+            }
+        }
         return c.getId();
     }
 

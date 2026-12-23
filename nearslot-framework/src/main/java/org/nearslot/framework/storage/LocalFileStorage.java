@@ -8,6 +8,7 @@ import org.nearslot.framework.config.properties.StorageProperties;
 import org.nearslot.framework.id.IdGenerator;
 import org.springframework.stereotype.Component;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
@@ -33,6 +34,9 @@ import java.util.stream.Collectors;
  */
 @Slf4j
 @Component
+// BL-MEDIA-03：type=local（或缺省）时注册本实现；与 S3FileStorage 互斥注册
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
+    name = "nearslot.storage.type", havingValue = "local", matchIfMissing = true)
 @RequiredArgsConstructor
 public class LocalFileStorage implements FileStorage {
 
@@ -45,6 +49,8 @@ public class LocalFileStorage implements FileStorage {
     private static final byte[] RIFF = {'R', 'I', 'F', 'F'};
 
     private final StorageProperties props;
+    /** 图片压缩归一（BL-MEDIA-01）。 */
+    private final ImageCompressor imageCompressor;
 
     @Override
     public String type() {
@@ -77,6 +83,17 @@ public class LocalFileStorage implements FileStorage {
         }
         InputStream body = new java.io.SequenceInputStream(
             new java.io.ByteArrayInputStream(head), in);
+
+        // BL-MEDIA-01：读出全部字节做压缩归一（尺寸上限/质量）——
+        // 原 SequenceInputStream 直拷改为压缩后拷贝
+        byte[] all;
+        try {
+            all = body.readAllBytes();
+        } catch (IOException e) {
+            throw new BaseException(BaseCode.INTERNAL_ERROR, "读取上传内容失败");
+        }
+        byte[] processed = imageCompressor.compress(all, ext);
+        body = new ByteArrayInputStream(processed);
 
         String key = LocalDate.now().format(DATE_DIR) + "/" + IdGenerator.nextId() + "." + ext;
         Path root = Paths.get(props.getLocalRoot()).toAbsolutePath().normalize();

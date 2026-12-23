@@ -54,8 +54,16 @@ public class RefreshTokenInterceptor implements AsyncHandlerInterceptor {
             // 多租户上下文：角色 + 归属店铺（供管理端鉴权与数据隔离）
             UserHolder.setRole(tokenService.roleOf(token));
             UserHolder.setShopId(tokenService.shopIdOf(token));
+        } catch (org.nearslot.common.exception.BaseException e) {
+            // BL-FE-05：AT 过期与其它非法凭证必须区分——
+            // token-expired 可由前端静默刷新续期；no-session 才直接登出。
+            // 用 request attribute 传递，最终由 LoginInterceptor 统一写响应头（避免被覆盖）。
+            String reason = e.getCode() == org.nearslot.common.enums.BaseCode.TOKEN_EXPIRED
+                ? "token-expired" : "no-session";
+            request.setAttribute("nearslot.auth.reason", reason);
+            log.debug("凭证解析失败 reason={} uri={}", reason, request.getRequestURI());
         } catch (RuntimeException e) {
-            response.setHeader("X-Auth-Reason", "no-session");
+            request.setAttribute("nearslot.auth.reason", "no-session");
         } finally {
             long cost = System.currentTimeMillis() - start;
             if (cost > 100) log.warn("auth interceptor slow: {}ms", cost);

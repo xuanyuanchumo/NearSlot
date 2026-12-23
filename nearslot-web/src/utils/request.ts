@@ -6,6 +6,8 @@
  * 2. 请求拦截注入小写 authorization: Bearer <AT>，AT 为空则整条头不出现（禁止 Bearer null）；
  * 3. 响应拦截解包 { code, message, data, timestamp }，code !== 200 抛 ApiError；
  * 4. 401 按 X-Auth-Reason 分支：superseded（40102）单飞登出 + 跳登录；no-session（40101）跳登录；
+ *    token-expired（40103，AT 过期但 RT 可能仍有效）→ 单飞静默刷新并重放原请求一次；
+ *    未知原因时优先尝试刷新（刷新失败再登出），刷新本身失败绝不循环重试；
  * 5. 刷新失败透传 X-Token-Refresh: failed，只提示一次，禁止无限重试；
  * 6. 42902 幂等拦截 -> 提示"请勿重复提交"；42901 限流 -> 按 Retry-After 提示；
  * 7. transformResponse 用 json-bigint(storeAsString) 防雪花 ID 精度丢失。
@@ -51,6 +53,7 @@ export const BizCode = {
   SUCCESS: 200,
   UNAUTHORIZED: 40101,
   SUPERSEDED: 40102,
+  TOKEN_EXPIRED: 40103,
   RATE_LIMITED: 42901,
   DUPLICATE_SUBMIT: 42902,
   STOCK_INSUFFICIENT: 50101,
@@ -258,8 +261,13 @@ service.interceptors.response.use(
         return Promise.reject(new ApiError(BizCode.UNAUTHORIZED, "请先登录", status));
       }
 
-      // 其余 401：单飞刷新 + 重放原请求（每个请求最多重放一次）
-      if (!config.__nearslotRetried && !isPublicPath(config.url)) {
+      // BL-FE-05：token-expired（或后端未给 reason 的其余 401）→ 单飞刷新 + 重放原请求。
+      // 每个请求最多重放一次；刷新失败直接登出，绝不循环重试。
+      if (
+        (reason === "token-expired" || bizCode === BizCode.TOKEN_EXPIRED || !reason) &&
+        !config.__nearslotRetried &&
+        !isPublicPath(config.url)
+      ) {
         config.__nearslotRetried = true;
         try {
           const newToken = await refreshTokenOnce();

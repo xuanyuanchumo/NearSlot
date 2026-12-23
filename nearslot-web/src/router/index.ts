@@ -41,6 +41,42 @@ const routes: RouteRecordRaw[] = [
     meta: { title: "AI 助手", requiresAuth: true },
   },
   {
+    path: "/notifications",
+    name: "notifications",
+    component: () => import("@/views/NotificationListView.vue"),
+    meta: { title: "通知中心", requiresAuth: true },
+  },
+  {
+    path: "/blogs",
+    name: "blogs",
+    component: () => import("@/views/BlogsView.vue"),
+    meta: { title: "社区笔记", requiresAuth: true },
+  },
+  {
+    path: "/points",
+    name: "points",
+    component: () => import("@/views/PointsView.vue"),
+    meta: { title: "签到与积分", requiresAuth: true },
+  },
+  {
+    path: "/follows",
+    name: "follows",
+    component: () => import("@/views/FollowView.vue"),
+    meta: { title: "关注与粉丝", requiresAuth: true },
+  },
+  {
+    path: "/blogs/publish",
+    name: "publish-blog",
+    component: () => import("@/views/PublishBlogView.vue"),
+    meta: { title: "发布笔记", requiresAuth: true },
+  },
+  {
+    path: "/reports",
+    name: "reports",
+    component: () => import("@/views/MerchantReportView.vue"),
+    meta: { title: "经营报表", requiresAuth: true },
+  },
+  {
     path: "/:pathMatch(.*)*",
     name: "not-found",
     component: () => import("@/views/NotFoundView.vue"),

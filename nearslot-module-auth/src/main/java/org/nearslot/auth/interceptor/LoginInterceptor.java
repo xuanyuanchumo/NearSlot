@@ -30,9 +30,28 @@ public class LoginInterceptor implements HandlerInterceptor {
         "/api/v1/reviews"      // 技师/店铺评价列表与评分概况：公开只读（FR-12）；提交/撤回/回复要求登录
     );
 
+    /**
+     * 公开只读**前缀**下仍需登录的私有子路径（BL-AUTH-02）。
+     *
+     * 背景：公开前缀按「前缀匹配」整体放行（/api/v1/blogs 与 /api/v1/blogs/xxx 均命中），
+     * 但同前缀下存在用户私有 GET（如 /blogs/mine「我的笔记」、/reviews/mine「我的评价」）。
+     * 修复前匿名请求这两个路径返回 200 空页（实测），属于把私有端点误当公开只读。
+     * 这里在公开判定**之前**先排除私有路径：它们必须携带有效登录态，否则 401。
+     */
+    private static final Set<String> PRIVATE_GET_PATHS = Set.of(
+        "/api/v1/blogs/mine",
+        "/api/v1/reviews/mine"
+    );
+
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
+        // 公开只读端点：匿名可浏览；但若请求携带了凭证（可能已过期），仍需回写失败原因，
+        // 供前端对「已登录会话的私有写操作/刷新后重放」准确区分 token-expired 与 no-session。
         if ("GET".equalsIgnoreCase(request.getMethod()) && isPublicGet(request)) {
+            Object reason = request.getAttribute("nearslot.auth.reason");
+            if (UserHolder.get() == null && reason != null) {
+                response.setHeader("X-Auth-Reason", String.valueOf(reason));
+            }
             return true;
         }
         if (UserHolder.get() == null) {
@@ -50,6 +69,10 @@ public class LoginInterceptor implements HandlerInterceptor {
     private boolean isPublicGet(HttpServletRequest request) {
         String uri = request.getRequestURI();
         if (uri == null) return false;
+        // 私有子路径优先判定：命中即不公开（必须登录）
+        for (String path : PRIVATE_GET_PATHS) {
+            if (uri.equals(path) || uri.startsWith(path + "/")) return false;
+        }
         for (String path : PUBLIC_GET_PATHS) {
             if (uri.equals(path) || uri.startsWith(path + "/")) return true;
         }
