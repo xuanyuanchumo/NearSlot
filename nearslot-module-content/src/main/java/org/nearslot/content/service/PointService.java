@@ -10,9 +10,14 @@ import org.nearslot.content.entity.UserPoints;
 import org.nearslot.content.mapper.PointsLogMapper;
 import org.nearslot.content.mapper.UserPointsMapper;
 import org.nearslot.framework.id.IdGenerator;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * 积分账户（FR-9 / ADR-029）。
@@ -30,6 +35,17 @@ public class PointService {
     private final PointsLogMapper logMapper;
 
     /**
+     * 可选事务管理器（Spring 环境自动注入；纯单测手工 new 时为 null 走直接执行兜底）。
+     * 用于把「建账户」放进独立的 REQUIRES_NEW 事务先提交，隔离建账期间可能产生的 S 锁。
+     */
+    private volatile PlatformTransactionManager txManager;
+
+    @Autowired(required = false)
+    public void setTransactionManager(PlatformTransactionManager txManager) {
+        this.txManager = txManager;
+    }
+
+    /**
      * 增加积分（幂等）。
      *
      * @param bizId 业务唯一标识（签到日期戳 / 订单号），与 source 组成唯一键
@@ -40,31 +56,34 @@ public class PointService {
         if (amount <= 0) {
             throw new BaseException(BaseCode.BAD_REQUEST, "积分数量必须为正");
         }
-        ensureAccount(userId);
-        // 幂等预检：同一业务（source + bizId）已有流水则直接返回当前余额，
-        // 不进入自增流程（也避免依赖唯一键异常导致事务被标记 rollback-only）。
+        // 并发安全与账本一致性（BL-POINT-02，真实 MySQL 并发集成测试驱动修复）：
+        // 1) 在独立 REQUIRES_NEW 事务里 INSERT IGNORE 建账并立即提交：
+        //    MySQL InnoDB 的 INSERT/INSERT IGNORE 撞已存在唯一键时会持有 S 锁直到事务提交，
+        //    若在同一事务内紧接着 SELECT...FOR UPDATE / UPDATE 升 X 锁，多个并发事务会互相
+        //    持有 S 锁并等待对方释放 S 锁，造成死锁。内层事务先提交可彻底释放建账 S 锁。
+        // 2) 外层事务随后 SELECT ... FOR UPDATE 拿该行 X 锁（唯一加锁顺序，无 S 锁升级）：
+        //    同一账户的并发入账在此串行化；持有 X 锁期间读到的余额即当前权威余额。
+        // 3) 在拿到 X 锁之后再建立普通查询 ReadView 做幂等预检：
+        //    前驱已提交流水全部可见，命中重复业务直接返回当前余额——不写库、不抛异常，
+        //    也不会触发 UnexpectedRollbackException。
+        ensureAccountCommitted(userId);
+        UserPoints locked = pointsMapper.lockByUserId(userId);
+        int current = (locked == null || locked.getBalance() == null) ? 0 : locked.getBalance();
         if (bizId != null) {
-            Long existing = logMapper.selectCount(
-                new com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<PointsLog>()
-                    .eq("user_id", userId).eq("source", source).eq("biz_id", bizId));
-            if (existing != null && existing > 0) {
+            // 必须用 FOR UPDATE 当前读：REPEATABLE READ 下普通 SELECT 会沿用事务早先建立的
+            // 快照 ReadView，看不到「排队等锁期间前序事务刚提交的流水」，导致误判未入账又去 INSERT。
+            PointsLog existing = logMapper.selectByBizForUpdate(userId, source, bizId);
+            if (existing != null) {
                 log.info("积分重复入账已忽略 userId={} source={} bizId={}", userId, source, bizId);
-                return balanceOf(userId);
+                return current;
             }
         }
-        // 审计修复（账本一致性，BL-POINT-01 同构）：原实现先读 current 再算
-        // balanceAfter=current+amount 写流水，并发入账时两笔读到同一个 current，
-        // 流水 balance_after 与账户实际余额不一致。
-        // 现改为：先原子加余额 → 再读回最新余额写流水。
-        // 极端并发下唯一键冲突会抛 DuplicateKeyException 并回滚本次余额自增（同一事务内），
-        // 不会白送积分。
-        int moved = pointsMapper.update(null,
+        int balanceAfter = current + amount;
+        pointsMapper.update(null,
             new com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<UserPoints>()
                 .eq("user_id", userId)
                 .setSql("balance = balance + " + amount)
                 .setSql("total_earned = total_earned + " + amount));
-        UserPoints after = pointsMapper.selectById(userId);
-        int balanceAfter = (after == null || after.getBalance() == null) ? 0 : after.getBalance();
 
         PointsLog entry = new PointsLog();
         entry.setId(IdGenerator.nextId());
@@ -77,8 +96,8 @@ public class PointService {
         try {
             logMapper.insert(entry);
         } catch (DuplicateKeyException e) {
-            // 幂等重复入账：抛出异常触发 @Transactional 回滚本次余额自增。
-            log.info("积分重复入账，回滚本次入账 userId={} source={} bizId={}", userId, source, bizId);
+            // 极端兜底（跨库/绕过行锁写入）：上抛回滚整个事务，保证余额与流水一致回滚。
+            log.warn("积分入账唯一键冲突兜底回滚 userId={} source={} bizId={}", userId, source, bizId);
             throw e;
         }
         return balanceAfter;
@@ -148,16 +167,20 @@ public class PointService {
             p.getRecords(), p.getTotal(), p.getCurrent(), p.getSize(), p.getPages());
     }
 
-    private void ensureAccount(Long userId) {
-        if (pointsMapper.selectById(userId) != null) return;
-        UserPoints acc = new UserPoints();
-        acc.setUserId(userId);
-        acc.setBalance(0);
-        acc.setTotalEarned(0);
-        try {
-            pointsMapper.insert(acc);
-        } catch (DuplicateKeyException ignored) {
-            // 并发首次创建：已存在即可
+    private void ensureAccountCommitted(Long userId) {
+        if (txManager != null) {
+            TransactionTemplate t = new TransactionTemplate(txManager);
+            t.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+            t.execute(s -> {
+                pointsMapper.insertIgnoreZero(userId);
+                return null;
+            });
+        } else {
+            pointsMapper.insertIgnoreZero(userId);
         }
+    }
+
+    private void ensureAccount(Long userId) {
+        ensureAccountCommitted(userId);
     }
 }
