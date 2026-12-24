@@ -340,6 +340,9 @@ onBeforeUnmount(() => {
         工具 <strong>{{ confirmEvent.tool }}</strong>
         <span v-if="confirmEvent.reason">：{{ confirmEvent.reason }}</span>
       </p>
+      <p v-if="confirmEvent.ttlSeconds" class="ns-confirm-ttl">
+        确认令牌有效期约 {{ Math.round(confirmEvent.ttlSeconds / 60) }} 分钟，逾期需重新发起。
+      </p>
       <pre v-if="confirmEvent.arguments" class="ns-confirm-args">{{
         JSON.stringify(confirmEvent.arguments, null, 2)
       }}</pre>

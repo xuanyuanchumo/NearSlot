@@ -86,4 +86,44 @@ describe("SseClient 去重（BL-FE-06）", () => {
     expect(onError).toHaveBeenCalledWith(expect.objectContaining({ code: 401, retryable: false }));
     vi.unstubAllGlobals();
   });
+
+  it("confirm 事件：解析 confirmId/tool/reason 并透传 ttlSeconds（兼容旧 confirmToken/summary）", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      sseResponse([
+        frame("meta", 1, { conversationId: "c3" }),
+        frame("confirm", 2, {
+          confirmId: "tok-9",
+          tool: "bookAppointment",
+          reason: "该操作需二次确认",
+          ttlSeconds: 300,
+        }),
+        frame("confirm", 3, { confirmToken: "legacy-1", summary: "旧字段摘要", ttlSeconds: 120 }),
+      ]),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const events: unknown[] = [];
+    const client = new SseClient();
+    await client.send({
+      url: "/agent/chat",
+      body: { message: "帮我预约" },
+      handlers: { onEvent: (e: unknown) => events.push(e) },
+    });
+
+    const confirms = (events as Array<Record<string, unknown>>).filter((e) => e.type === "confirm");
+    expect(confirms).toHaveLength(2);
+    expect(confirms[0]).toMatchObject({
+      confirmId: "tok-9",
+      tool: "bookAppointment",
+      reason: "该操作需二次确认",
+      ttlSeconds: 300,
+    });
+    expect(confirms[1]).toMatchObject({
+      confirmId: "legacy-1",
+      tool: "",
+      reason: "旧字段摘要",
+      ttlSeconds: 120,
+    });
+    vi.unstubAllGlobals();
+  });
 });
