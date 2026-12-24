@@ -41,11 +41,30 @@ public class PointService {
             throw new BaseException(BaseCode.BAD_REQUEST, "积分数量必须为正");
         }
         ensureAccount(userId);
-        // 防御：ensureAccount 内部已 insert，但极端情况（并发/事务隔离）下
-        // 再次读取仍可能为 null —— 不能直接解引用，否则 NPE 打断整条入账链路。
-        UserPoints acc = pointsMapper.selectById(userId);
-        int current = (acc == null || acc.getBalance() == null) ? 0 : acc.getBalance();
-        int balanceAfter = current + amount;
+        // 幂等预检：同一业务（source + bizId）已有流水则直接返回当前余额，
+        // 不进入自增流程（也避免依赖唯一键异常导致事务被标记 rollback-only）。
+        if (bizId != null) {
+            Long existing = logMapper.selectCount(
+                new com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<PointsLog>()
+                    .eq("user_id", userId).eq("source", source).eq("biz_id", bizId));
+            if (existing != null && existing > 0) {
+                log.info("积分重复入账已忽略 userId={} source={} bizId={}", userId, source, bizId);
+                return balanceOf(userId);
+            }
+        }
+        // 审计修复（账本一致性，BL-POINT-01 同构）：原实现先读 current 再算
+        // balanceAfter=current+amount 写流水，并发入账时两笔读到同一个 current，
+        // 流水 balance_after 与账户实际余额不一致。
+        // 现改为：先原子加余额 → 再读回最新余额写流水。
+        // 极端并发下唯一键冲突会抛 DuplicateKeyException 并回滚本次余额自增（同一事务内），
+        // 不会白送积分。
+        int moved = pointsMapper.update(null,
+            new com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<UserPoints>()
+                .eq("user_id", userId)
+                .setSql("balance = balance + " + amount)
+                .setSql("total_earned = total_earned + " + amount));
+        UserPoints after = pointsMapper.selectById(userId);
+        int balanceAfter = (after == null || after.getBalance() == null) ? 0 : after.getBalance();
 
         PointsLog entry = new PointsLog();
         entry.setId(IdGenerator.nextId());
@@ -58,14 +77,10 @@ public class PointService {
         try {
             logMapper.insert(entry);
         } catch (DuplicateKeyException e) {
-            log.info("积分重复入账已忽略 userId={} source={} bizId={}", userId, source, bizId);
-            return current;
+            // 幂等重复入账：抛出异常触发 @Transactional 回滚本次余额自增。
+            log.info("积分重复入账，回滚本次入账 userId={} source={} bizId={}", userId, source, bizId);
+            throw e;
         }
-        pointsMapper.update(null,
-            new com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<UserPoints>()
-                .eq("user_id", userId)
-                .setSql("balance = balance + " + amount)
-                .setSql("total_earned = total_earned + " + amount));
         return balanceAfter;
     }
 

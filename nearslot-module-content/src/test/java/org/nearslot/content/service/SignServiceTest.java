@@ -108,4 +108,44 @@ class SignServiceTest {
         when(valueOps.getBit(anyString(), anyLong())).thenReturn(true);
         assertTrue(service.signedToday(1001L));
     }
+
+    @Test
+    @DisplayName("审计修复：积分入账失败 -> 补偿清除今日签到位，允许用户重试")
+    @SuppressWarnings("unchecked")
+    void signRollsBackBitWhenPointsFail() {
+        when(redis.execute(any(RedisScript.class), anyList(), any(Object[].class)))
+            .thenReturn(1L)   // SETBIT 成功
+            .thenReturn(1L);  // 补偿脚本执行
+        when(valueOps.getBit(anyString(), anyLong())).thenReturn(true).thenReturn(false);
+        when(pointService.addPoints(anyLong(), anyInt(), anyString(), anyLong(), anyString()))
+            .thenThrow(new IllegalStateException("db down"));
+
+        assertThrows(IllegalStateException.class, () -> service.sign(1001L));
+
+        // 第二次 execute 必须是补偿清除脚本（含 SETBIT ... 0）
+        var scriptCaptor = org.mockito.ArgumentCaptor.forClass(RedisScript.class);
+        verify(redis, times(2)).execute(scriptCaptor.capture(), anyList(), any(Object[].class));
+        String clearScript = String.valueOf(scriptCaptor.getAllValues().get(1).getScriptAsString());
+        assertTrue(clearScript.contains("SETBIT") && clearScript.contains("0"),
+            "补偿脚本应清除今日位，实际：" + clearScript);
+    }
+
+    @Test
+    @DisplayName("审计修复：积分流水已存在（DuplicateKey）-> 不抛错，返回已签到且不重复发分")
+    @SuppressWarnings("unchecked")
+    void signDuplicateLedgerTreatedAsAlreadySigned() {
+        when(redis.execute(any(RedisScript.class), anyList(), any(Object[].class))).thenReturn(1L);
+        when(valueOps.getBit(anyString(), anyLong())).thenReturn(true).thenReturn(false);
+        when(pointService.addPoints(anyLong(), anyInt(), anyString(), anyLong(), anyString()))
+            .thenThrow(new org.springframework.dao.DuplicateKeyException("uk_points_once"));
+        when(pointService.balanceOf(1001L)).thenReturn(42);
+
+        SignService.SignResult r = service.sign(1001L);
+
+        assertFalse(r.fresh());
+        assertEquals(0, r.points());
+        assertEquals(42, r.balance());
+        // 不应执行补偿清除
+        verify(redis, times(1)).execute(any(RedisScript.class), anyList(), any(Object[].class));
+    }
 }

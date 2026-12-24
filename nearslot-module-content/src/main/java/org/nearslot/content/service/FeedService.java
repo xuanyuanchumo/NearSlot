@@ -47,7 +47,11 @@ public class FeedService {
      * @param page   页码（拉模式按游标语义简化为"取前 N 条"，深分页走 hot）
      */
     public PageResult<Map<String, Object>> timeline(Long userId, long page, long size) {
-        int fetch = (int) Math.min(size * page, props.getFeedMaxFetch());
+        // 审计修复：page/size 未夹取时，page<=0 会算出负的 from/subList 抛 IndexOutOfBounds，
+        // size<=0 会导致 fetch<=0 或除零。统一夹取后再计算窗口。
+        long safePage = page < 1 ? 1 : page;
+        long safeSize = size < 1 ? 10 : Math.min(size, 100);
+        int fetch = (int) Math.min(safeSize * safePage, props.getFeedMaxFetch());
 
         // 1) 收件箱：小 V 发帖时已写入的 ZSet（按时间倒序）
         Set<String> inboxIds = redis.opsForZSet()
@@ -61,17 +65,17 @@ public class FeedService {
         mergeBigVBlogs(userId, merged);
 
         if (merged.isEmpty()) {
-            return PageResult.empty(page, size);
+            return PageResult.empty(safePage, safeSize);
         }
         // BL-PERF-01：候选 id 已在内存按时间倒序，只对「当前页」的 id 回表，
         // 不再把最多 feedMaxFetch(200) 条完整正文全部拉回内存再 subList。
         List<Long> orderedIds = merged.stream().sorted(java.util.Comparator.reverseOrder()).toList();
-        int from = (int) Math.min((page - 1) * size, orderedIds.size());
-        int to = (int) Math.min(from + size, orderedIds.size());
+        int from = (int) Math.min((safePage - 1) * safeSize, orderedIds.size());
+        int to = (int) Math.min(from + safeSize, orderedIds.size());
         List<Long> pageIds = orderedIds.subList(from, to);
         if (pageIds.isEmpty()) {
-            return PageResult.ofPage(List.of(), orderedIds.size(), page, size,
-                (orderedIds.size() + size - 1) / Math.max(size, 1));
+            return PageResult.ofPage(List.of(), orderedIds.size(), safePage, safeSize,
+                (orderedIds.size() + safeSize - 1) / safeSize);
         }
         // 注意：MyBatis-Plus 的 selectByIds 可能返回**不可变列表**，
         // 直接 sort() 会抛 UnsupportedOperationException（单测已复现）。
@@ -95,8 +99,8 @@ public class FeedService {
                 m.put("createdAt", b.getCreatedAt());
                 return m;
             }).toList();
-        return PageResult.ofPage(items, orderedIds.size(), page, size,
-            (orderedIds.size() + size - 1) / Math.max(size, 1));
+        return PageResult.ofPage(items, orderedIds.size(), safePage, safeSize,
+            (orderedIds.size() + safeSize - 1) / safeSize);
     }
 
     /**
