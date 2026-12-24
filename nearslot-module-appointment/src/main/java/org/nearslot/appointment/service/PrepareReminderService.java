@@ -53,12 +53,9 @@ public class PrepareReminderService {
 
     /** 启动消费者（随应用启动注册一次）。 */
     public void startConsumer() {
+        // 审计修复：消费异常必须上抛给 RedissonDelayQueue（此前被吞 → 框架误判成功，不重投不进死信）。
         delayQueue.startConsumer(PREPARE_QUEUE, payload -> {
-            try {
-                fire(Long.valueOf(String.valueOf(payload)));
-            } catch (RuntimeException e) {
-                log.error("准备提醒处理失败 payload={}", payload, e);
-            }
+            fire(Long.valueOf(String.valueOf(payload)));
         });
     }
 

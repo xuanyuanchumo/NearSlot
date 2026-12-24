@@ -68,4 +68,19 @@ class PrepareReminderServiceTest {
         when(orderMapper.selectById(9L)).thenReturn(null);
         assertDoesNotThrow(() -> service.fire(9L));
     }
+
+    @Test
+    @DisplayName("审计修复：准备提醒消费异常必须上抛给队列框架（不吞错）")
+    @SuppressWarnings("unchecked")
+    void consumerPropagatesFailure() {
+        org.mockito.ArgumentCaptor<java.util.function.Consumer<Object>> cap =
+            org.mockito.ArgumentCaptor.forClass(java.util.function.Consumer.class);
+        service.startConsumer();
+        verify(delayQueue).startConsumer(eq(PrepareReminderService.PREPARE_QUEUE), cap.capture());
+
+        assertThrows(NumberFormatException.class, () -> cap.getValue().accept("bad-payload"));
+
+        when(orderMapper.selectById(1L)).thenThrow(new IllegalStateException("db down"));
+        assertThrows(IllegalStateException.class, () -> cap.getValue().accept("1"));
+    }
 }

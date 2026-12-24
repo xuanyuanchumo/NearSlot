@@ -102,4 +102,22 @@ class ReminderServiceTest {
 
         verify(valueOps, never()).setIfAbsent(anyString(), anyString(), anyLong(), any());
     }
+
+    @Test
+    @DisplayName("审计修复：提醒消费异常必须上抛给队列框架（不吞错 → 可重投/进死信）")
+    @SuppressWarnings("unchecked")
+    void consumerPropagatesFailure() {
+        org.mockito.ArgumentCaptor<java.util.function.Consumer<Object>> cap =
+            org.mockito.ArgumentCaptor.forClass(java.util.function.Consumer.class);
+        service.startConsumer();
+        verify(delayQueue).startConsumer(eq(ReminderService.REMINDER_QUEUE), cap.capture());
+
+        // 非数字 payload → NumberFormatException 必须上抛
+        assertThrows(NumberFormatException.class, () -> cap.getValue().accept("not-a-number"));
+
+        // 业务异常（Redis 抖动）也必须上抛
+        when(zsetOps.range(anyString(), anyLong(), anyLong()))
+            .thenThrow(new IllegalStateException("redis down"));
+        assertThrows(IllegalStateException.class, () -> cap.getValue().accept("3001"));
+    }
 }

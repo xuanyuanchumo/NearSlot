@@ -68,13 +68,11 @@ public class ReminderService {
 
     /** 启动消费者：到期即执行提醒。 */
     public void startConsumer() {
+        // 审计修复：消费异常必须上抛给 RedissonDelayQueue（此前在回调内 catch 后吞掉，
+        // 队列框架误判消费成功：不重投、不进死信，开抢提醒静默丢失）。
         delayQueue.startConsumer(REMINDER_QUEUE, payload -> {
-            try {
-                long slotId = Long.parseLong(String.valueOf(payload));
-                fireReminder(slotId);
-            } catch (RuntimeException e) {
-                log.error("开抢提醒处理失败 payload={}", payload, e);
-            }
+            long slotId = Long.parseLong(String.valueOf(payload));
+            fireReminder(slotId);
         });
         log.info("开抢提醒消费者已启动 queue={}", REMINDER_QUEUE);
     }
