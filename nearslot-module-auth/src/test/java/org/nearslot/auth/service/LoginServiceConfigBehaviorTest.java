@@ -51,17 +51,17 @@ class LoginServiceConfigBehaviorTest {
     }
 
     @Test
-    @DisplayName("max-fail-ip=2：第 1、2 次放行，第 3 次被拒（配置真正驱动行为）")
+    @DisplayName("max-fail-ip=2：窗口内失败计数达 2 才拦截（成功登录不计入频控）")
     void accountBudgetFollowsConfig() throws Exception {
         props.setMaxFailIp(2);
-        when(valueOps.increment(anyString())).thenReturn(1L, 2L, 3L);
-        var m = LoginService.class.getDeclaredMethod("acquireBudget", String.class, String.class, String.class);
+        when(valueOps.get(anyString())).thenReturn("0", "1", "2");
+        var m = LoginService.class.getDeclaredMethod("isBudgetExceeded", String.class);
         m.setAccessible(true);
 
-        String key = org.nearslot.framework.cache.RedisConstants.LOGIN_FAIL_IP + "13800138000";
-        assertTrue((Boolean) m.invoke(service, key, "127.0.0.1", "13800138000"));
-        assertTrue((Boolean) m.invoke(service, key, "127.0.0.1", "13800138000"));
-        assertFalse((Boolean) m.invoke(service, key, "127.0.0.1", "13800138000"), "第 3 次应被拒");
+        String key = org.nearslot.framework.cache.RedisConstants.LOGIN_FAIL_IP + "10.0.0.7";
+        assertFalse((Boolean) m.invoke(service, key), "0 次失败应放行");
+        assertFalse((Boolean) m.invoke(service, key), "1 次失败（<2）应放行");
+        assertTrue((Boolean) m.invoke(service, key), "2 次失败（>=2）应拦截");
     }
 
     @Test
@@ -69,16 +69,14 @@ class LoginServiceConfigBehaviorTest {
     void ipAndAccountBudgetsUseDistinctKeys() throws Exception {
         props.setMaxFailIp(5);
         when(valueOps.increment(anyString())).thenReturn(1L);
-        var m = LoginService.class.getDeclaredMethod("acquireBudget", String.class, String.class, String.class);
+        var m = LoginService.class.getDeclaredMethod("recordFailure", String.class, String.class);
         m.setAccessible(true);
 
-        m.invoke(service, org.nearslot.framework.cache.RedisConstants.LOGIN_FAIL_IP + "10.0.0.7",
-            "10.0.0.7", "13800138000");
-        m.invoke(service, org.nearslot.framework.cache.RedisConstants.LOGIN_FAIL_IP + "acct:13800138000",
-            "10.0.0.7", "13800138000");
+        m.invoke(service, "13800138000", "10.0.0.7");
 
         verify(valueOps).increment(org.nearslot.framework.cache.RedisConstants.LOGIN_FAIL_IP + "10.0.0.7");
         verify(valueOps).increment(org.nearslot.framework.cache.RedisConstants.LOGIN_FAIL_IP + "acct:13800138000");
+        verify(valueOps).increment(org.nearslot.framework.cache.RedisConstants.LOGIN_FAIL_COUNT + "13800138000");
     }
 
     @Test

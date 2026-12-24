@@ -25,7 +25,7 @@ contains() { if echo "$2" | grep -q "$3"; then echo "  OK   $1"; pass=$((pass+1)
 W=./_e2e_tmp; mkdir -p "$W"
 
 json() { python -c "import sys,json;d=json.load(sys.stdin);print($1)" 2>/dev/null; }
-MYSQL() { docker exec nearslot-mysql sh -c "mysql -uroot -p\"\$MYSQL_ROOT_PASSWORD\" -N -e \"$1\"" 2>/dev/null | tail -1; }
+MYSQL() { docker exec nearslot-mysql sh -c "mysql --default-character-set=utf8mb4 -uroot -p\"\$MYSQL_ROOT_PASSWORD\" -N -e \"$1\"" 2>/dev/null | tail -1; }
 RP=$(grep -E '^REDIS_PASSWORD=' .env | cut -d= -f2-)
 REDIS() { docker exec nearslot-redis redis-cli -a "$RP" --no-auth-warning "$@" 2>/dev/null | tail -1; }
 

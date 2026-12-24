@@ -95,16 +95,20 @@ public class LoginService {
             throw new BaseException(BaseCode.RATE_LIMITED);
         }
         String phone = req.getPhone();
-        // 审计修复：此前 acquireAccountBudget 把 LOGIN_FAIL_IP 拼的是 phone（名为 IP 实为账号），
-        // IP 维度限流从未真正生效。现拆为两道独立闸：
-        //   · IP 维度：同一来源 IP 在窗口内最多 maxFailIp 次尝试（防撞库/广撒网）；
-        //   · 账号维度：同一手机号在窗口内最多 maxFailIp 次尝试（防定向爆破）。
-        if (!acquireBudget(RedisConstants.LOGIN_FAIL_IP + clientIp, clientIp, phone)) {
-            log.warn("登录 IP 维度频控触发 phone={} ip={}", maskPhone(phone), clientIp);
+        // 审计修复（防爆破失败计数语义）：
+        // 1) 原 acquireAccountBudget 把 LOGIN_FAIL_IP 拼的是 phone（名为 IP 实为账号），
+        //    IP 维度限流从未真正生效；
+        // 2) 频控只拦截「窗口内失败次数已达上限」的请求，失败时才 INCR——
+        //    若把成功登录也计入 60s/5 次，同一 NAT/公司出口 IP 下多账号正常登录会被误伤。
+        //    账号维度（acct:{phone}）与 IP 维度（{ip}）各自独立计数。
+        String ipBudgetKey = RedisConstants.LOGIN_FAIL_IP + clientIp;
+        String acctBudgetKey = RedisConstants.LOGIN_FAIL_IP + "acct:" + phone;
+        if (isBudgetExceeded(ipBudgetKey)) {
+            log.warn("登录 IP 维度失败频控触发 phone={} ip={}", maskPhone(phone), clientIp);
             throw new BaseException(BaseCode.RATE_LIMITED, "操作过于频繁，请稍后再试");
         }
-        if (!acquireBudget(RedisConstants.LOGIN_FAIL_IP + "acct:" + phone, clientIp, phone)) {
-            log.warn("登录账号维度频控触发 phone={} ip={}", maskPhone(phone), clientIp);
+        if (isBudgetExceeded(acctBudgetKey)) {
+            log.warn("登录账号维度失败频控触发 phone={} ip={}", maskPhone(phone), clientIp);
             throw new BaseException(BaseCode.RATE_LIMITED, "操作过于频繁，请稍后再试");
         }
         String lockKey = RedisConstants.LOGIN_LOCK + phone;
@@ -116,22 +120,22 @@ public class LoginService {
         UserPhone phoneRow = userPhoneMapper.selectOne(
             Wrappers.<UserPhone>lambdaQuery().eq(UserPhone::getPhone, phone));
         if (phoneRow == null) {
-            recordFailure(phone);
+            recordFailure(phone, clientIp);
             throw new BaseException(BaseCode.UNAUTHORIZED, "账号或密码错误");
         }
         User user = userMapper.selectById(phoneRow.getUserId());
         if (user == null) {
-            recordFailure(phone);
+            recordFailure(phone, clientIp);
             throw new BaseException(BaseCode.UNAUTHORIZED, "账号或密码错误");
         }
 
         if ("code".equals(type)) {
-            verifyCode(phone, req.getCode());
+            verifyCode(phone, req.getCode(), clientIp);
         } else {
-            verifyPassword(req, user);
+            verifyPassword(req, user, clientIp);
         }
-        // 登录成功清除失败计数（PickNear 同款）
-        redis.delete(RedisConstants.LOGIN_FAIL_COUNT + phone);
+        // 登录成功清除账号维度失败计数（IP 失败计数保留至窗口自然过期，防凭有效账号重置 IP 配额）
+        redis.delete(List.of(RedisConstants.LOGIN_FAIL_COUNT + phone, acctBudgetKey));
 
         long version = tokenService.bumpVersion(user.getId());
         TokenService.TokenPair pair = tokenService.generateTokenPair(user.getId(), version);
@@ -142,10 +146,10 @@ public class LoginService {
     }
 
     /** 密码校验：BCrypt 优先，旧哈希成功后自动升级。 */
-    private void verifyPassword(LoginRequest req, User user) {
+    private void verifyPassword(LoginRequest req, User user, String clientIp) {
         String raw = req.getPassword();
         if (raw == null || raw.isBlank()) {
-            recordFailure(req.getPhone());
+            recordFailure(req.getPhone(), clientIp);
             throw new BaseException(BaseCode.UNAUTHORIZED, "密码不能为空");
         }
         String stored = user.getPassword() == null ? "" : user.getPassword();
@@ -168,7 +172,7 @@ public class LoginService {
         }
 
         if (!ok) {
-            recordFailure(req.getPhone());
+            recordFailure(req.getPhone(), clientIp);
             throw new BaseException(BaseCode.UNAUTHORIZED, "账号或密码错误");
         }
         // 注意：不再做"旧哈希自动升级"——非 BCrypt 已直接拒绝登录（见上分支），
@@ -176,9 +180,9 @@ public class LoginService {
     }
 
     /** 验证码校验：Lua 原子消费。 */
-    private void verifyCode(String phone, String code) {
+    private void verifyCode(String phone, String code, String clientIp) {
         if (code == null || code.isBlank()) {
-            recordFailure(phone);
+            recordFailure(phone, clientIp);
             throw new BaseException(BaseCode.UNAUTHORIZED, "验证码不能为空");
         }
         DefaultRedisScript<Long> script = new DefaultRedisScript<>();
@@ -186,42 +190,35 @@ public class LoginService {
         script.setResultType(Long.class);
         Long hit = redis.execute(script, List.of(RedisConstants.LOGIN_CODE + phone), code);
         if (hit == null || hit != 1L) {
-            recordFailure(phone);
+            recordFailure(phone, clientIp);
             throw new BaseException(BaseCode.UNAUTHORIZED, "验证码错误或已失效");
         }
     }
 
     /**
-     * 频控闸（IP 与账号共用）：Redis INCR + 首次 EXPIRE，窗口内超过上限即拒绝。
-     *
-     * <p>为什么用 Redis INCR 而非内存计数：多实例部署时内存计数各算各的会放大配额；
-     * Redis 计数跨实例一致。Redis 不可用时降级放行（限流是保护手段而非业务前提）。
+     * 只读频控判定：窗口内失败计数是否已达上限（不在此处自增）。
+     * Redis 不可用时降级放行（限流是保护手段而非业务前提）。
      */
-    private boolean acquireBudget(String key, String clientIp, String phone) {
-        if (key == null || key.isBlank()) return true;
+    private boolean isBudgetExceeded(String key) {
+        if (key == null || key.isBlank()) return false;
         try {
-            Long count = redis.opsForValue().increment(key);
-            if (count != null && count == 1L) {
-                redis.expire(key, authProps.getFailIpTtlSeconds(), TimeUnit.SECONDS);
-            }
-            return count == null || count <= authProps.getMaxFailIp();
+            String val = redis.opsForValue().get(key);
+            if (val == null || val.isBlank()) return false;
+            return Long.parseLong(val.trim()) >= authProps.getMaxFailIp();
+        } catch (NumberFormatException e) {
+            log.warn("频控计数非数字，本次放行 key={}", key);
+            return false;
         } catch (RuntimeException e) {
-            log.warn("登录频控不可用，本次放行 phone={} ip={}", maskPhone(phone), clientIp);
-            return true;
+            log.warn("登录频控读取不可用，本次放行 key={}", key);
+            return false;
         }
     }
 
-    /** 日志脱敏：手机号只保留前 3 位与后 2 位（security/guidelines.md §4 禁止明文落日志）。 */
-    private static String maskPhone(String phone) {
-        if (phone == null || phone.length() < 6) return "***";
-        return phone.substring(0, 3) + "****" + phone.substring(phone.length() - 2);
-    }
-
     /**
-     * 记一次失败（PickNear 精确语义）：
-     * 计数 +1；首次设置 24h TTL；达 10 次则写锁(30min) 并清空计数。
+     * 失败计数自增（IP 窗口计数 + 账号失败计数）：Redis INCR + 首次 EXPIRE。
+     * 达到账号锁定阈值后写锁键并清空失败计数。
      */
-    private void recordFailure(String phone) {
+    private void recordFailure(String phone, String clientIp) {
         String failKey = RedisConstants.LOGIN_FAIL_COUNT + phone;
         Long fails = redis.opsForValue().increment(failKey);
         if (fails != null && fails == 1L) {
@@ -233,6 +230,27 @@ public class LoginService {
             redis.delete(failKey);
             log.warn("账户连续登录失败被锁定 phone={}", phone);
         }
+        if (clientIp != null && !clientIp.isBlank()) {
+            incrWindowKey(RedisConstants.LOGIN_FAIL_IP + clientIp);
+        }
+        incrWindowKey(RedisConstants.LOGIN_FAIL_IP + "acct:" + phone);
+    }
+
+    private void incrWindowKey(String key) {
+        try {
+            Long count = redis.opsForValue().increment(key);
+            if (count != null && count == 1L) {
+                redis.expire(key, authProps.getFailIpTtlSeconds(), TimeUnit.SECONDS);
+            }
+        } catch (RuntimeException e) {
+            log.warn("登录失败频控计数失败（降级放行）key={}", key, e);
+        }
+    }
+
+    /** 日志脱敏：手机号只保留前 3 位与后 2 位（security/guidelines.md §4 禁止明文落日志）。 */
+    private static String maskPhone(String phone) {
+        if (phone == null || phone.length() < 6) return "***";
+        return phone.substring(0, 3) + "****" + phone.substring(phone.length() - 2);
     }
 
     /**
@@ -255,7 +273,12 @@ public class LoginService {
             ? passwordEncoder.matches(oldPassword, stored)
             : stored.equals(oldPassword);
         if (!ok) {
-            recordFailure(String.valueOf(userId));
+            // 改密失败计数只记账号维度失败计数（不按登录 IP 限流，避免误锁正常用户）
+            Long fails = redis.opsForValue().increment(RedisConstants.LOGIN_FAIL_COUNT + userId);
+            if (fails != null && fails == 1L) {
+                redis.expire(RedisConstants.LOGIN_FAIL_COUNT + userId,
+                    authProps.getFailCountTtlSeconds(), TimeUnit.SECONDS);
+            }
             throw new BaseException(BaseCode.UNAUTHORIZED, "原密码错误");
         }
         if (newPassword.equals(oldPassword)) {
