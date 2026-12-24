@@ -101,7 +101,8 @@ class RefreshTokenInterceptorTest {
     void expiredTokenMarksTokenExpired() throws Exception {
         var req = new MockHttpServletRequest();
         req.addHeader("authorization", "Bearer expired-token");
-        when(tokenService.parseUserId("expired-token"))
+        // BL-PERF-01：拦截器改用 verifyAndParse 一次验签；过期语义由 TOKEN_EXPIRED 保留
+        when(tokenService.verifyAndParse("expired-token"))
             .thenThrow(new org.nearslot.common.exception.BaseException(
                 org.nearslot.common.enums.BaseCode.TOKEN_EXPIRED));
 
