@@ -55,12 +55,30 @@ class LoginServiceConfigBehaviorTest {
     void accountBudgetFollowsConfig() throws Exception {
         props.setMaxFailIp(2);
         when(valueOps.increment(anyString())).thenReturn(1L, 2L, 3L);
-        var m = LoginService.class.getDeclaredMethod("acquireAccountBudget", String.class);
+        var m = LoginService.class.getDeclaredMethod("acquireBudget", String.class, String.class, String.class);
         m.setAccessible(true);
 
-        assertTrue((Boolean) m.invoke(service, "13800138000"));
-        assertTrue((Boolean) m.invoke(service, "13800138000"));
-        assertFalse((Boolean) m.invoke(service, "13800138000"), "第 3 次应被拒");
+        String key = org.nearslot.framework.cache.RedisConstants.LOGIN_FAIL_IP + "13800138000";
+        assertTrue((Boolean) m.invoke(service, key, "127.0.0.1", "13800138000"));
+        assertTrue((Boolean) m.invoke(service, key, "127.0.0.1", "13800138000"));
+        assertFalse((Boolean) m.invoke(service, key, "127.0.0.1", "13800138000"), "第 3 次应被拒");
+    }
+
+    @Test
+    @DisplayName("审计修复：IP 与账号频控键互相独立（IP 维度真正按 IP 计数）")
+    void ipAndAccountBudgetsUseDistinctKeys() throws Exception {
+        props.setMaxFailIp(5);
+        when(valueOps.increment(anyString())).thenReturn(1L);
+        var m = LoginService.class.getDeclaredMethod("acquireBudget", String.class, String.class, String.class);
+        m.setAccessible(true);
+
+        m.invoke(service, org.nearslot.framework.cache.RedisConstants.LOGIN_FAIL_IP + "10.0.0.7",
+            "10.0.0.7", "13800138000");
+        m.invoke(service, org.nearslot.framework.cache.RedisConstants.LOGIN_FAIL_IP + "acct:13800138000",
+            "10.0.0.7", "13800138000");
+
+        verify(valueOps).increment(org.nearslot.framework.cache.RedisConstants.LOGIN_FAIL_IP + "10.0.0.7");
+        verify(valueOps).increment(org.nearslot.framework.cache.RedisConstants.LOGIN_FAIL_IP + "acct:13800138000");
     }
 
     @Test

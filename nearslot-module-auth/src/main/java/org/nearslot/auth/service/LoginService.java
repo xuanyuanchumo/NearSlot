@@ -95,7 +95,15 @@ public class LoginService {
             throw new BaseException(BaseCode.RATE_LIMITED);
         }
         String phone = req.getPhone();
-        if (!acquireAccountBudget(phone)) {
+        // 审计修复：此前 acquireAccountBudget 把 LOGIN_FAIL_IP 拼的是 phone（名为 IP 实为账号），
+        // IP 维度限流从未真正生效。现拆为两道独立闸：
+        //   · IP 维度：同一来源 IP 在窗口内最多 maxFailIp 次尝试（防撞库/广撒网）；
+        //   · 账号维度：同一手机号在窗口内最多 maxFailIp 次尝试（防定向爆破）。
+        if (!acquireBudget(RedisConstants.LOGIN_FAIL_IP + clientIp, clientIp, phone)) {
+            log.warn("登录 IP 维度频控触发 phone={} ip={}", maskPhone(phone), clientIp);
+            throw new BaseException(BaseCode.RATE_LIMITED, "操作过于频繁，请稍后再试");
+        }
+        if (!acquireBudget(RedisConstants.LOGIN_FAIL_IP + "acct:" + phone, clientIp, phone)) {
             log.warn("登录账号维度频控触发 phone={} ip={}", maskPhone(phone), clientIp);
             throw new BaseException(BaseCode.RATE_LIMITED, "操作过于频繁，请稍后再试");
         }
@@ -184,23 +192,21 @@ public class LoginService {
     }
 
     /**
-     * 账号维度频控（60 秒窗口）。
+     * 频控闸（IP 与账号共用）：Redis INCR + 首次 EXPIRE，窗口内超过上限即拒绝。
      *
-     * 为什么与全局桶并存：全局桶是「总闸」（防雪崩），
-     * 账号桶是「定向闸」（防对单账号爆破）。二者缺一不可。
-     * 用 Lua 保证 INCR + EXPIRE 原子，失败即降级放行（限流是保护手段而非业务前提）。
+     * <p>为什么用 Redis INCR 而非内存计数：多实例部署时内存计数各算各的会放大配额；
+     * Redis 计数跨实例一致。Redis 不可用时降级放行（限流是保护手段而非业务前提）。
      */
-    private boolean acquireAccountBudget(String phone) {
-        if (phone == null || phone.isBlank()) return true;
+    private boolean acquireBudget(String key, String clientIp, String phone) {
+        if (key == null || key.isBlank()) return true;
         try {
-            String key = RedisConstants.LOGIN_FAIL_IP + phone;
             Long count = redis.opsForValue().increment(key);
             if (count != null && count == 1L) {
                 redis.expire(key, authProps.getFailIpTtlSeconds(), TimeUnit.SECONDS);
             }
             return count == null || count <= authProps.getMaxFailIp();
         } catch (RuntimeException e) {
-            log.warn("账号维度频控不可用，本次放行 phone={}", maskPhone(phone));
+            log.warn("登录频控不可用，本次放行 phone={} ip={}", maskPhone(phone), clientIp);
             return true;
         }
     }

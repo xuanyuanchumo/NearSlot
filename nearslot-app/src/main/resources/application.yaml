@@ -87,6 +87,12 @@ nearslot:
     login-code-ttl-seconds: 300
     # JWT 密钥最小字节数（低于此值拒绝启动）
     min-secret-bytes: 32
+    # Refresh-Token Cookie 是否仅 HTTPS 传输（生产 HTTPS 必须 true，本地 HTTP 联调 false）
+    cookie-secure: ${COOKIE_SECURE:false}
+    # 是否信任 X-Forwarded-For（仅部署在可信反代后开启；可被直连时必须 false）
+    trust-forwarded-headers: ${TRUST_FORWARDED_HEADERS:false}
+    # 可信代理层数：开启后从 XFF 右侧取第 N 跳为客户端 IP
+    trusted-proxy-hops: 1
   agent:
     # 高危操作确认令牌有效期（秒）
     confirm-token-ttl-seconds: 300

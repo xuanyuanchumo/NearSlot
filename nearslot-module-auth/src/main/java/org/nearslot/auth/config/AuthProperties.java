@@ -59,4 +59,24 @@ public class AuthProperties {
 
     /** JWT 密钥最小字节数（安全下限，低于此值拒绝启动）。 */
     private int minSecretBytes = 32;
+
+    // ---- Cookie / 反向代理（安全加固）----
+
+    /**
+     * Refresh-Token Cookie 是否带 Secure（仅 HTTPS 传输）。
+     * 生产 HTTPS 必须为 true；本地 HTTP 联调默认 false。
+     */
+    private boolean cookieSecure = false;
+
+    /**
+     * 是否信任 X-Forwarded-For 头。仅当应用部署在可信反向代理（Nginx/网关）之后才应开启；
+     * 应用可被直连时保持 false，避免客户端伪造 XFF 绕过按 IP 限流。
+     */
+    private boolean trustForwardedHeaders = false;
+
+    /**
+     * 可信代理层数（仅 trustForwardedHeaders=true 时生效）：
+     * 取 XFF 中从右往左第 N 个地址作为客户端 IP，避免客户端自填的第一个值被采信。
+     */
+    private int trustedProxyHops = 1;
 }
