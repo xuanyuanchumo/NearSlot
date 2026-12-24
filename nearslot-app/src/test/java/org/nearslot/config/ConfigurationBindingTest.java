@@ -181,4 +181,25 @@ class ConfigurationBindingTest {
     })
     static class BindingConfig {
     }
+
+    @Test
+    @DisplayName("auth: Cookie Secure 与可信代理解析开关可绑定（ADR-041 / BL-AUTH-04）")
+    void bindsAuthProxyAndCookie() {
+        runner.withPropertyValues(
+                "nearslot.auth.cookie-secure=true",
+                "nearslot.auth.trust-forwarded-headers=true",
+                "nearslot.auth.trusted-proxy-hops=2")
+            .run(ctx -> {
+                var p = ctx.getBean(org.nearslot.auth.config.AuthProperties.class);
+                assertTrue(p.isCookieSecure());
+                assertTrue(p.isTrustForwardedHeaders());
+                assertEquals(2, p.getTrustedProxyHops());
+            });
+        // 默认安全值：不信任 XFF、不强制 Secure（HTTP 本地可用）
+        runner.run(ctx -> {
+            var p = ctx.getBean(org.nearslot.auth.config.AuthProperties.class);
+            assertFalse(p.isCookieSecure());
+            assertFalse(p.isTrustForwardedHeaders());
+        });
+    }
 }
