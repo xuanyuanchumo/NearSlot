@@ -61,4 +61,10 @@ public class ContentProperties {
 
     /** 签到 BitMap 的 TTL（秒），默认 30 天。 */
     private long signBitmapTtlSeconds = 2592000L;
+
+    /** 消费送积分比例：每消费多少分（cent）送 1 积分（0 = 关闭消费积分）。 */
+    private int orderPointsPerCent = 100;
+
+    /** 单笔订单最多赠送积分（防超大额测试单刷分）。 */
+    private int orderPointsMax = 1000;
 }

@@ -6,6 +6,8 @@ import org.nearslot.appointment.entity.AppointmentOrder;
 import org.nearslot.appointment.entity.TimeSlot;
 import org.nearslot.appointment.mapper.AppointmentOrderMapper;
 import org.nearslot.appointment.mapper.TimeSlotMapper;
+import org.nearslot.common.api.PointAccountQuery;
+import org.nearslot.common.api.UserLevelUpdater;
 import org.nearslot.common.enums.BaseCode;
 import org.nearslot.common.enums.LogType;
 import org.nearslot.common.enums.OrderStatus;
@@ -43,6 +45,11 @@ public class PaymentConfirmTx {
     private final TechRankService techRankService;
     private final PrepareReminderService prepareReminderService;
     private final VoucherService voucherService;
+    /** 积分账户契约（C-ARCH-01：appointment 不直接依赖 content 模块） */
+    private final PointAccountQuery pointAccountQuery;
+    /** 会员等级升级契约（C-ARCH-01：appointment 不直接依赖 auth 模块） */
+    private final UserLevelUpdater userLevelUpdater;
+    private final org.nearslot.appointment.config.AppointmentProperties props;
 
     /**
      * 在事务内完成 PENDING → CONFIRMED 及其全部副作用。
@@ -118,6 +125,21 @@ public class PaymentConfirmTx {
             prepareReminderService.schedule(orderId, slot.getStartsAt(), resolveLeadTime(order));
         }
 
+        // FR-9.2 / ADR-029：消费送积分（幂等 source=ORDER_EARN + bizId=orderId，
+        // 与签到共用 uk_points_once 唯一键，重复回调与延迟队列重投均不会多发）。
+        int earned = earnPointsForOrder(order);
+        if (earned > 0) {
+            log.info("订单消费积分已入账 orderId={} userId={} points={}", orderId, order.getUserId(), earned);
+        }
+
+        // FR-1.4 / ADR-029：按累计有效消费（CONFIRMED+DONE）单调升级会员等级
+        long totalSpentCent = sumEffectiveSpent(order.getUserId());
+        if (totalSpentCent > 0) {
+            int level = userLevelUpdater.upgradeBySpent(order.getUserId(), totalSpentCent);
+            log.info("会员等级复核 orderId={} userId={} totalSpentCent={} level={}",
+                orderId, order.getUserId(), totalSpentCent, level);
+        }
+
         return PaymentService.PayResult.CONFIRMED;
     }
 
@@ -127,5 +149,30 @@ public class PaymentConfirmTx {
      */
     private int resolveLeadTime(AppointmentOrder order) {
         return 0;
+    }
+
+    /** 按配置比例计算消费积分（金额仅取 CONFIRMED 订单快照，负数/零不入账）。 */
+    private int earnPointsForOrder(AppointmentOrder order) {
+        int perCent = props.getOrderPointsPerCent();
+        if (perCent <= 0 || order.getUserId() == null || order.getAmountCent() == null
+            || order.getAmountCent() <= 0) return 0;
+        int points = Math.min(order.getAmountCent() / perCent, props.getOrderPointsMax());
+        if (points <= 0) return 0;
+        pointAccountQuery.earnForOrder(order.getUserId(), points,
+            "ORDER_EARN", order.getId());
+        return points;
+    }
+
+    /** 累计已支付有效消费金额（CONFIRMED/DONE；聚合下推 DB，ADR-035）。 */
+    private long sumEffectiveSpent(Long userId) {
+        if (userId == null) return 0;
+        var row = orderMapper.selectMaps(
+            new com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<AppointmentOrder>()
+                .select("COALESCE(SUM(amount_cent),0) AS total")
+                .eq("user_id", userId)
+                .in("status", OrderStatus.CONFIRMED.getCode(), OrderStatus.DONE.getCode()));
+        if (row == null || row.isEmpty()) return 0;
+        Object v = row.get(0).get("total");
+        return v instanceof Number n ? n.longValue() : 0L;
     }
 }

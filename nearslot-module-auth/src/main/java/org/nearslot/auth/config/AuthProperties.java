@@ -79,4 +79,14 @@ public class AuthProperties {
      * 取 XFF 中从右往左第 N 个地址作为客户端 IP，避免客户端自填的第一个值被采信。
      */
     private int trustedProxyHops = 1;
+
+    // ---- 会员等级（FR-1.4 / ADR-029）----
+
+    /**
+     * Lv2..Lv10 的累计消费阈值（分），逗号分隔，必须严格递增；
+     * 默认 100 元起升 Lv2，逐级翻倍至约 25600 元升 Lv10。
+     */
+    private long[] levelThresholdsCent = {
+        10000L, 20000L, 40000L, 80000L, 160000L, 320000L, 640000L, 1280000L, 2560000L
+    };
 }

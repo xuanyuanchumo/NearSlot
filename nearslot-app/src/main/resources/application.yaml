@@ -93,6 +93,8 @@ nearslot:
     trust-forwarded-headers: ${TRUST_FORWARDED_HEADERS:false}
     # 可信代理层数：开启后从 XFF 右侧取第 N 跳为客户端 IP
     trusted-proxy-hops: 1
+    # Lv2..Lv10 累计消费阈值（分，FR-1.4 / ADR-029）
+    level-thresholds-cent: 10000,20000,40000,80000,160000,320000,640000,1280000,2560000
   agent:
     # 高危操作确认令牌有效期（秒）
     confirm-token-ttl-seconds: 300
@@ -119,6 +121,9 @@ nearslot:
     slot-query-limit: 200
     # 对账任务单批处理量
     reconcile-batch-size: 200
+    # 消费送积分与会员等级闭环（FR-9.2 / FR-1.4 / ADR-029）
+    order-points-per-cent: 100
+    order-points-max: 1000
     # 核销码：长度 / 字母表（去掉易混字符）/ 签发冲突重试
     voucher-code-length: 12
     voucher-code-alphabet: "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
@@ -142,6 +147,9 @@ nearslot:
     sign-month-days: 30
     sign-continuous-lookback-days: 60
     sign-bitmap-ttl-seconds: 2592000
+    # 消费积分与会员等级闭环（FR-9.2 / ADR-029）：每 100 分送 1 积分，单笔上限 1000
+    order-points-per-cent: 100
+    order-points-max: 1000
   review:
     # 履约后多少天内可评价（超期视为放弃，防"考古式"刷分）
     window-days: 30
