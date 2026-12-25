@@ -208,13 +208,15 @@ export interface AgentErrorEvent {
   retryable?: boolean;
 }
 
-/** confirm：高风险工具需人工审批，确认后 POST /agent/conversations/{id}/confirm 续流 */
+/** confirm：高风险工具需人工审批，确认后 POST /agent/confirm 提交 confirmId */
 export interface AgentConfirmEvent {
   type: "confirm";
   confirmId: string;
   tool: string;
   reason?: string;
   arguments?: Record<string, unknown>;
+  /** 确认令牌有效期（秒），后端下发，用于前端展示倒计时 */
+  ttlSeconds?: number;
 }
 
 /** 普通文本增量（token 追加） */

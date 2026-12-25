@@ -6,6 +6,12 @@ import com.github.benmanes.caffeine.cache.Cache;
 import org.springframework.data.redis.core.StringRedisTemplate;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
@@ -60,6 +66,110 @@ public class CacheManager {
             return deserialize(redisVal, type);
         }
         return loadSingleFlight(key, type, loader, ttlSeconds);
+    }
+
+    /**
+     * 批量读穿缓存（BL-PERF-01）：把列表页 N 次单键 GET 收敛为「L1 命中 + 一次 multiGet + 一次批量回源」。
+     *
+     * <p>语义与单键 {@link #get} 对齐：
+     * <ul>
+     *   <li>L1 命中直接返回，不再访问 Redis；</li>
+     *   <li>L2 用 {@code multiGet} 一次往返，并回填 L1；</li>
+     *   <li>L2 空串视为「确认不存在」的短 TTL 空值，不回源；</li>
+     *   <li>仍未命中的 key 用重建锁做单飞保护，抢到锁者做双重检查后调用一次 {@code batchLoader}；</li>
+     *   <li>loader 返回 null/缺失的 key 写空值短 TTL（防穿透），不写入 L1；</li>
+     *   <li>返回值只包含存在的非空值，调用方按缺失处理即可。</li>
+     * </ul>
+     *
+     * @param keys        业务键集合（自动去重）
+     * @param batchLoader 入参为缺失的键集合，返回 key→值（可缺省）
+     * @param ttlSeconds  业务 TTL（写入时叠加 70%~100% 抖动）
+     */
+    public <T> Map<String, T> getAll(Collection<String> keys, Class<T> type,
+                                     Function<Collection<String>, Map<String, T>> batchLoader,
+                                     long ttlSeconds) {
+        if (keys == null || keys.isEmpty()) return Map.of();
+        LinkedHashSet<String> unique = new LinkedHashSet<>(keys);
+        Map<String, T> out = new LinkedHashMap<>();
+        List<String> misses = new ArrayList<>();
+        for (String key : unique) {
+            String hit = l1.getIfPresent(key);
+            if (hit != null) {
+                T v = deserialize(hit, type);
+                if (v != null) out.put(key, v);
+            } else {
+                misses.add(key);
+            }
+        }
+        if (misses.isEmpty()) return out;
+
+        // L2：一次 multiGet 代替 N 次 GET
+        List<String> l2Values = redis.opsForValue().multiGet(misses);
+        List<String> stillMissing = new ArrayList<>();
+        for (int i = 0; i < misses.size(); i++) {
+            String key = misses.get(i);
+            String raw = l2Values == null || i >= l2Values.size() ? null : l2Values.get(i);
+            if (raw == null) {
+                stillMissing.add(key);
+            } else if (!raw.isEmpty()) {
+                l1.put(key, raw);
+                T v = deserialize(raw, type);
+                if (v != null) out.put(key, v);
+            }
+            // raw 为空串：命中「确认不存在」的空值缓存，直接跳过，不回源
+        }
+        if (stillMissing.isEmpty()) return out;
+
+        List<String> locked = new ArrayList<>();
+        for (String key : stillMissing) {
+            Boolean acquired = redis.opsForValue().setIfAbsent(key + ":rebuild", "1",
+                props.getCacheRebuildLockSeconds(), TimeUnit.SECONDS);
+            if (Boolean.TRUE.equals(acquired)) locked.add(key);
+        }
+        List<String> toLoad = new ArrayList<>();
+        List<String> unlocked = stillMissing.stream().filter(k -> !locked.contains(k)).toList();
+        if (!unlocked.isEmpty()) {
+            // 别的实例正在回源：短暂等待后重读 L2；仍无则自己回源（宁可多查一次也不阻塞）
+            sleepQuietly();
+            collectMissing(unlocked, redis.opsForValue().multiGet(unlocked), type, out, toLoad);
+        }
+        if (!locked.isEmpty()) {
+            // 双重检查：抢锁期间可能已被别的实例写入
+            collectMissing(locked, redis.opsForValue().multiGet(locked), type, out, toLoad);
+        }
+        try {
+            if (!toLoad.isEmpty()) {
+                Map<String, T> loaded = batchLoader.apply(toLoad);
+                for (String key : toLoad) {
+                    T v = loaded == null ? null : loaded.get(key);
+                    if (v == null) {
+                        redis.opsForValue().set(key, "", RedisConstants.TTL_NULL, TimeUnit.SECONDS);
+                    } else {
+                        writeBack(key, v, ttlSeconds);
+                        out.put(key, v);
+                    }
+                }
+            }
+        } finally {
+            if (!locked.isEmpty()) redis.delete(locked);
+        }
+        return out;
+    }
+
+    /** 把 L2 重读结果回填 L1；仍为空的键加入待回源列表。 */
+    private <T> void collectMissing(List<String> keys, List<String> values, Class<T> type,
+                                    Map<String, T> out, List<String> toLoad) {
+        for (int i = 0; i < keys.size(); i++) {
+            String key = keys.get(i);
+            String raw = values == null || i >= values.size() ? null : values.get(i);
+            if (raw == null) {
+                toLoad.add(key);
+            } else if (!raw.isEmpty()) {
+                l1.put(key, raw);
+                T v = deserialize(raw, type);
+                if (v != null) out.put(key, v);
+            }
+        }
     }
 
     /** 击穿防护：同 key 只有一个回源者；其余短暂等待后重读 L2。 */

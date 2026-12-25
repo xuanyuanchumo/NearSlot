@@ -43,9 +43,10 @@ class PointServiceTest {
     }
 
     @Test
-    @DisplayName("addPoints: 正常入账 -> 写流水 + 加余额")
+    @DisplayName("addPoints: 正常入账 -> 行锁串行化后基于锁内余额计算并写流水")
     void addPointsWorks() {
-        when(pointsMapper.selectById(1001L)).thenReturn(account(10));
+        when(logMapper.selectByBizForUpdate(any(), any(), any())).thenReturn(null);
+        when(pointsMapper.lockByUserId(1001L)).thenReturn(account(10));
 
         int bal = service.addPoints(1001L, 5, "SIGN", 20261117L, "签到");
 
@@ -56,16 +57,42 @@ class PointServiceTest {
     }
 
     @Test
-    @DisplayName("addPoints: 重复入账（唯一键冲突）-> 幂等返回当前余额，不重复加")
+    @DisplayName("addPoints: 账本一致性——FOR UPDATE 锁内读到的余额才是当前权威余额")
+    void addPointsLedgerUsesReadBackBalance() {
+        when(logMapper.selectByBizForUpdate(any(), any(), any())).thenReturn(null);
+        // 锁内读到最新余额 20（前序事务已提交入账），本次 +5 = 25
+        when(pointsMapper.lockByUserId(1001L)).thenReturn(account(20));
+
+        int bal = service.addPoints(1001L, 5, "SIGN", 20261117L, "签到");
+
+        assertEquals(25, bal, "返回的必须是加 X 锁后读到的最新余额 + 本次增量");
+        verify(logMapper).insert(argThat((PointsLog l) -> l.getBalanceAfter() == 25));
+    }
+
+    @Test
+    @DisplayName("addPoints: 幂等预检命中（同 source+bizId 已有流水）-> 返回当前余额，不自增不写流水")
     void addPointsIdempotent() {
-        when(pointsMapper.selectById(1001L)).thenReturn(account(10));
-        when(logMapper.insert(any(PointsLog.class)))
-            .thenThrow(new DuplicateKeyException("uk_points_once"));
+        when(logMapper.selectByBizForUpdate(any(), any(), any())).thenReturn(new PointsLog());
+        when(pointsMapper.lockByUserId(1001L)).thenReturn(account(10));
 
         int bal = service.addPoints(1001L, 5, "SIGN", 20261117L, "签到");
 
         assertEquals(10, bal, "重复入账不得改变余额");
         verify(pointsMapper, never()).update(any(), any());
+        verify(logMapper, never()).insert(any(PointsLog.class));
+    }
+
+    @Test
+    @DisplayName("addPoints: 极端兜底唯一键冲突 -> 异常上抛触发事务回滚（余额自增一并回滚）")
+    void addPointsConcurrentDuplicateRollsBack() {
+        when(logMapper.selectByBizForUpdate(any(), any(), any())).thenReturn(null);
+        when(pointsMapper.lockByUserId(1001L)).thenReturn(account(10));
+        when(logMapper.insert(any(PointsLog.class)))
+            .thenThrow(new DuplicateKeyException("uk_points_once"));
+
+        assertThrows(DuplicateKeyException.class,
+            () -> service.addPoints(1001L, 5, "SIGN", 20261117L, "签到"),
+            "唯一键冲突必须上抛触发事务回滚（否则余额已自增而流水未落库）");
     }
 
     @Test
@@ -143,13 +170,14 @@ class PointServiceTest {
     }
 
     @Test
-    @DisplayName("addPoints: 首次入账自动创建账户")
+    @DisplayName("addPoints: 首次入账自动创建账户（独立事务 INSERT IGNORE 建账，不残留 S 锁）")
     void addCreatesAccount() {
-        when(pointsMapper.selectById(1001L)).thenReturn(null).thenReturn(null);
+        when(logMapper.selectByBizForUpdate(any(), any(), any())).thenReturn(null);
+        when(pointsMapper.lockByUserId(1001L)).thenReturn(account(0));
 
         service.addPoints(1001L, 5, "SIGN", 1L, "签到");
 
-        verify(pointsMapper).insert(any(UserPoints.class));
+        verify(pointsMapper).insertIgnoreZero(1001L);
     }
 
     @Test

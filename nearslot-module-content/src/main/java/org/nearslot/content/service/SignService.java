@@ -81,13 +81,39 @@ public class SignService {
                 ? props.getSignWeekBonus() : 0)
             + (props.getSignMonthDays() > 0 && continuous % props.getSignMonthDays() == 0
                 ? props.getSignMonthBonus() : 0);
-        int balance = pointService.addPoints(userId, points, "SIGN",
-            Long.valueOf(today.format(DAY_FMT).replace("-", "")),
-            "签到第 " + dayOfMonth + " 天，连续 " + continuous + " 天");
+        int balance;
+        try {
+            balance = pointService.addPoints(userId, points, "SIGN",
+                Long.valueOf(today.format(DAY_FMT).replace("-", "")),
+                "签到第 " + dayOfMonth + " 天，连续 " + continuous + " 天");
+        } catch (org.springframework.dao.DuplicateKeyException e) {
+            // 积分流水已存在（此前已入账，例如 Redis 位丢失后重放）：签到位保留，
+            // 按已签到返回当前余额，不重复发分。
+            log.warn("签到积分流水已存在，按已签到处理 userId={} date={}", userId, today);
+            return new SignResult(false, 0, 0, pointService.balanceOf(userId));
+        } catch (RuntimeException e) {
+            // 审计修复（签到一致性）：Redis SETBIT 已成功但 DB 入账失败/事务回滚时，
+            // 补偿清除今日签到位，否则用户既拿不到积分又无法重试（“已签到”）。
+            clearSignBit(key, dayOfMonth);
+            log.error("签到积分入账失败，已回滚签到位允许重试 userId={} date={}", userId, today, e);
+            throw e;
+        }
 
         log.info("签到成功 userId={} continuous={} points={} balance={}",
             userId, continuous, points, balance);
         return new SignResult(true, continuous, points, balance);
+    }
+
+    /** 补偿：仅当今日位为 1 时清零（不删除整个 BitMap，保留当月其它日期）。 */
+    private void clearSignBit(String key, int dayOfMonth) {
+        try {
+            DefaultRedisScript<Long> clear = new DefaultRedisScript<>(
+                "if redis.call('GETBIT', KEYS[1], ARGV[1]) == 1 then "
+              + "redis.call('SETBIT', KEYS[1], ARGV[1], 0) return 1 end return 0", Long.class);
+            redis.execute(clear, List.of(key), String.valueOf(dayOfMonth - 1));
+        } catch (RuntimeException ex) {
+            log.error("签到补偿清除位失败，需人工核对 key={} bit={}", key, dayOfMonth - 1, ex);
+        }
     }
 
     /**

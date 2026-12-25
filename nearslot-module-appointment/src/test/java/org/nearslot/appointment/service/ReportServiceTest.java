@@ -83,7 +83,6 @@ class ReportServiceTest {
     @Test
     @DisplayName("summary: 数字来自聚合（today/week/revenue/statusDistribution）")
     void summaryNumbers() {
-        when(mapper.selectCount(any())).thenReturn(5L);
         when(mapper.selectMaps(any())).thenAnswer(inv -> {
             QueryWrapper<?> w = inv.getArgument(0);
             String seg = w.getCustomSqlSegment();
@@ -92,15 +91,28 @@ class ReportServiceTest {
                     Map.of("status", 4, "cnt", 3L),
                     Map.of("status", 3, "cnt", 2L));
             }
-            // 收入聚合
-            return List.of(Map.of("revenue", 25000L));
+            // BL-PERF-01：今日/本周 4 项指标合并为一条条件聚合 SQL
+            return List.of(Map.of("today_orders", 5L, "week_orders", 9L,
+                "today_revenue", 8000L, "week_revenue", 25000L));
         });
 
         Map<String, Object> out = service.summary(1L, false);
         assertEquals(5L, ((Number) out.get("todayOrders")).longValue());
+        assertEquals(9L, ((Number) out.get("weekOrders")).longValue());
+        assertEquals(8000L, ((Number) out.get("todayRevenueCent")).longValue());
         assertEquals(25000L, ((Number) out.get("weekRevenueCent")).longValue());
         var dist = (Map<?, ?>) out.get("statusDistribution");
         assertEquals(3L, ((Number) dist.get("4")).longValue());
+        // BL-PERF-01：summary 只执行 2 次聚合查询（窗口条件聚合 + 状态分布），不再 5 次扫描
+        verify(mapper, times(2)).selectMaps(any());
+        verify(mapper, never()).selectCount(any());
+        // 条件聚合里收入口径仍只含 CONFIRMED+DONE
+        var captor = org.mockito.ArgumentCaptor.forClass(QueryWrapper.class);
+        verify(mapper, times(2)).selectMaps(captor.capture());
+        String windowSql = String.valueOf(captor.getAllValues().get(0).getSqlSelect());
+        assertTrue(windowSql.contains("status IN (2,4)"), "收入口径必须只含 2,4，实际=" + windowSql);
+        assertTrue(windowSql.contains("today_revenue"), "今日收入列");
+        assertTrue(windowSql.contains("week_revenue"), "本周收入列");
     }
 
     @Test
@@ -123,22 +135,24 @@ class ReportServiceTest {
     }
 
     @Test
-    @DisplayName("BL-OPS-03：todayOrders/weekOrders 为窗口内全状态下单量，收入仅 2/4")
-    void orderCountsAndRevenueHaveDistinctDefinitions() {
-        when(mapper.selectCount(any())).thenReturn(0L);
+    @DisplayName("BL-OPS-03 + BL-PERF-01：summary 仅 2 次聚合；订单数全状态、收入仅 2/4、状态分布带窗口")
+    void summaryUsesTwoAggregatesWithUnifiedWindow() {
         when(mapper.selectMaps(any())).thenReturn(List.of());
         service.summary(null, true);
         var captor = org.mockito.ArgumentCaptor.forClass(QueryWrapper.class);
-        verify(mapper, times(2)).selectCount(captor.capture());
-        for (QueryWrapper<?> countQuery : captor.getAllValues()) {
-            assertFalse(countQuery.getCustomSqlSegment().contains("status"),
-                "订单数口径统计全状态下单量，不应过滤 status：" + countQuery.getCustomSqlSegment());
-        }
-        var mapsCaptor = org.mockito.ArgumentCaptor.forClass(QueryWrapper.class);
-        verify(mapper, atLeastOnce()).selectMaps(mapsCaptor.capture());
-        long revenueQueries = mapsCaptor.getAllValues().stream()
-            .filter(w -> w.getSqlSelect() != null && w.getSqlSelect().contains("SUM(amount_cent)"))
-            .count();
-        assertEquals(2, revenueQueries, "今日/近 7 日收入各一次聚合");
+        verify(mapper, times(2)).selectMaps(captor.capture());
+        verify(mapper, never()).selectCount(any());
+        // 1) 窗口条件聚合：订单数（全状态 COUNT/SUM CASE 1）+ 收入（status IN (2,4)）
+        var windowQuery = captor.getAllValues().get(0);
+        String windowSql = windowQuery.getSqlSelect();
+        assertTrue(windowSql.contains("COUNT(*) AS week_orders"),
+            "订单数统计全状态下单量，不得按 status 过滤，实际=" + windowSql);
+        assertTrue(windowSql.contains("status IN (2,4)"), "收入口径必须只含 2/4，实际=" + windowSql);
+        assertFalse(windowQuery.getCustomSqlSegment().contains("shop_id"), "平台视角不加店铺过滤");
+        // 2) 状态分布：限定近 7 日窗口 + 按 status 分组
+        var statusQuery = captor.getAllValues().get(1);
+        String seg = statusQuery.getCustomSqlSegment();
+        assertTrue(seg.contains("GROUP BY status"), "状态分布按状态分组，实际=" + seg);
+        assertTrue(seg.contains("created_at"), "状态分布带时间窗口条件，实际=" + seg);
     }
 }

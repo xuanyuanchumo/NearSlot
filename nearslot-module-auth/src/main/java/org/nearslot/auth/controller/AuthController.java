@@ -47,7 +47,7 @@ public class AuthController {
         String rt = res.getRefreshToken();
         if (rt != null && !rt.isBlank()) {
             ResponseCookie cookie = ResponseCookie.from("Refresh-Token", rt)
-                .httpOnly(true).secure(false).path("/api/v1/auth").sameSite("Lax")
+                .httpOnly(true).secure(props.isCookieSecure()).path("/api/v1/auth").sameSite("Lax")
                 .maxAge(props.getRefreshTtlSeconds())
                 .build();
             response.addHeader(HttpHeaders.SET_COOKIE, cookie.toString());
@@ -128,12 +128,34 @@ public class AuthController {
         return null;
     }
 
-    /** 取真实客户端 IP（Nginx 反代场景优先 X-Forwarded-For）。 */
+    /**
+     * 取客户端 IP（安全加固，审计修复）。
+     *
+     * <p>原实现无条件信任 X-Forwarded-For 的第一个地址：应用若可被直连，
+     * 攻击者每次伪造不同 XFF 即可绕过按 IP 的登录限流。
+     * 现在：
+     * <ul>
+     *   <li>默认不信任 XFF，直接用 {@code getRemoteAddr()}；</li>
+     *   <li>仅当 {@code nearslot.auth.trust-forwarded-headers=true}（部署在可信反代之后）时，
+     *       从 XFF 右侧数第 {@code trusted-proxy-hops} 个地址取值，客户端自填的左侧值不采信。</li>
+     * </ul>
+     */
     private String clientIp(HttpServletRequest request) {
-        String xff = request.getHeader("X-Forwarded-For");
-        if (xff != null && !xff.isBlank()) {
-            return xff.split(",")[0].trim();
+        if (!props.isTrustForwardedHeaders()) {
+            return request.getRemoteAddr();
         }
-        return request.getRemoteAddr();
+        String xff = request.getHeader("X-Forwarded-For");
+        if (xff == null || xff.isBlank()) {
+            return request.getRemoteAddr();
+        }
+        String[] parts = xff.split(",");
+        int hops = Math.max(1, props.getTrustedProxyHops());
+        int idx = parts.length - hops;
+        if (idx < 0 || idx >= parts.length) {
+            // XFF 链长度不足以覆盖声明的可信跳数：不可信，回退 remoteAddr
+            return request.getRemoteAddr();
+        }
+        String ip = parts[idx].trim();
+        return ip.isEmpty() ? request.getRemoteAddr() : ip;
     }
 }

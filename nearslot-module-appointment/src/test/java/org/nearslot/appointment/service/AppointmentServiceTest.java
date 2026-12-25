@@ -17,6 +17,7 @@ import org.nearslot.common.exception.BaseException;
 import org.springframework.context.ApplicationEventPublisher;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -227,6 +228,57 @@ class AppointmentServiceTest {
         when(orderMapper.selectList(any())).thenReturn(List.of());
         service.listMyOrders(USER_ID, OrderStatus.CONFIRMED.getCode());
         verify(orderMapper).selectList(any());
+    }
+
+    @Test
+    @DisplayName("listMyOrders: 批量取时段（BL-PERF-01）：N 个订单只发 1 次 selectBatchIds，不再 N+1 selectById")
+    void listMyOrdersBatchesSlotLookup() {
+        List<AppointmentOrder> orders = new ArrayList<>();
+        List<Long> slotIds = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            long slotId = 2001L + i;
+            slotIds.add(slotId);
+            AppointmentOrder o = order(OrderStatus.PENDING.getCode(), USER_ID);
+            o.setId(ORDER_ID + i);
+            o.setSlotId(slotId);
+            orders.add(o);
+        }
+        when(orderMapper.selectList(any())).thenReturn(orders);
+        List<TimeSlot> slots = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            TimeSlot s = slot(1, 0);
+            s.setId(2001L + i);
+            s.setTzId("Asia/Shanghai");
+            slots.add(s);
+        }
+        when(timeSlotMapper.selectBatchIds(anyCollection())).thenReturn(slots);
+
+        var views = service.listMyOrders(USER_ID, null);
+
+        assertEquals(5, views.size());
+        // 5 个订单只查一次时段；任何单条 selectById 都不应再发生
+        verify(timeSlotMapper, times(1)).selectBatchIds(anyCollection());
+        verify(timeSlotMapper, never()).selectById(any());
+        assertNotNull(views.get(0).startsAt());
+        assertEquals("Asia/Shanghai", views.get(0).tzId());
+    }
+
+    @Test
+    @DisplayName("listMyOrders: 时段缺失时按 null 处理（不 NPE），重复 slotId 去重查询")
+    void listMyOrdersToleratesMissingSlot() {
+        AppointmentOrder a = order(OrderStatus.PENDING.getCode(), USER_ID);
+        a.setSlotId(SLOT_ID);
+        AppointmentOrder b = order(OrderStatus.PENDING.getCode(), USER_ID);
+        b.setId(ORDER_ID + 1);
+        b.setSlotId(SLOT_ID);
+        when(orderMapper.selectList(any())).thenReturn(List.of(a, b));
+        when(timeSlotMapper.selectBatchIds(anyCollection())).thenReturn(List.of());
+
+        var views = service.listMyOrders(USER_ID, null);
+
+        assertEquals(2, views.size());
+        assertNull(views.get(0).startsAt());
+        verify(timeSlotMapper, times(1)).selectBatchIds(anyCollection());
     }
 
     // ------------------------------------------------------------------ cancel()

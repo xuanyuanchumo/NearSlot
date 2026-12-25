@@ -44,6 +44,7 @@ class ShopAdminServiceTest {
     private BloomFilterHandler bloomFilter;
     private CacheInvalidationPublisher publisher;
     private CacheManager cacheManager;
+    private ShopService shopService;
     private ShopAdminService service;
 
     @BeforeEach
@@ -56,8 +57,9 @@ class ShopAdminServiceTest {
         publisher = mock(CacheInvalidationPublisher.class);
         when(publisher.publish(anyString())).thenReturn(true);
         cacheManager = mock(CacheManager.class);
+        shopService = mock(ShopService.class);
         service = new ShopAdminService(shopMapper, technicianMapper, serviceItemMapper,
-            bloomFilter, publisher, cacheManager, skillMapper, mock(org.nearslot.shop.service.ShopService.class));
+            bloomFilter, publisher, cacheManager, skillMapper, shopService);
     }
 
     @AfterEach
@@ -136,6 +138,8 @@ class ShopAdminServiceTest {
         assertDoesNotThrow(() -> service.deleteShop(SHOP_ID));
 
         verify(shopMapper).deleteById(SHOP_ID);
+        // BL-PERF-01：删除店铺时同步清理 GEO 成员，避免 nearby 读穿命中已删店铺
+        verify(shopService).removeGeo(SHOP_ID);
     }
 
     @Test

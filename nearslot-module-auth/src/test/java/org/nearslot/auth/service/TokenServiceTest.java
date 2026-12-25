@@ -27,6 +27,7 @@ class TokenServiceTest {
 
     private StringRedisTemplate redis;
     private ValueOperations<String, String> valueOps;
+    private org.nearslot.auth.mapper.UserRoleMapper userRoleMapper;
     private TokenService service;
 
     @BeforeEach
@@ -35,8 +36,9 @@ class TokenServiceTest {
         redis = mock(StringRedisTemplate.class);
         valueOps = mock(ValueOperations.class);
         when(redis.opsForValue()).thenReturn(valueOps);
-        service = new TokenService(redis, KEY,
-            mock(org.nearslot.auth.mapper.UserRoleMapper.class), new org.nearslot.auth.config.AuthProperties());
+        userRoleMapper = mock(org.nearslot.auth.mapper.UserRoleMapper.class);
+        service = new TokenService(redis, KEY, userRoleMapper,
+            new org.nearslot.auth.config.AuthProperties());
     }
 
     private String token(long userId, String role, long version) {
@@ -168,5 +170,120 @@ class TokenServiceTest {
         assertTrue(pair.refreshToken().startsWith("1001:"));
         verify(redis).execute(any(org.springframework.data.redis.core.script.RedisScript.class),
             anyList(), any(Object[].class));
+    }
+
+    @Test
+    @DisplayName("verifyAndParse: 一次验签解析 userId/version/role/shopId（BL-PERF-01）")
+    void parseClaimsReturnsAllFieldsInOnePass() {
+        String t = Jwts.builder().subject("1001").claim("version", 7L)
+            .claim("role", "MERCHANT").claim("shopId", 42L)
+            .issuedAt(new Date()).expiration(new Date(System.currentTimeMillis() + 60000))
+            .signWith(KEY).compact();
+
+        TokenService.AuthClaims c = service.verifyAndParse(t);
+
+        assertEquals(1001L, c.userId());
+        assertEquals(7L, c.version());
+        assertEquals("MERCHANT", c.role());
+        assertEquals(42L, c.shopId());
+    }
+
+    @Test
+    @DisplayName("verifyAndParse: 无 role/shopId 声明 -> 默认 CONSUMER + null（与旧单值方法语义一致）")
+    void parseClaimsDefaults() {
+        String t = Jwts.builder().subject("1001").claim("version", 1L)
+            .issuedAt(new Date()).expiration(new Date(System.currentTimeMillis() + 60000))
+            .signWith(KEY).compact();
+        TokenService.AuthClaims c2 = service.verifyAndParse(t);
+        assertEquals("CONSUMER", c2.role());
+        assertNull(c2.shopId());
+        assertEquals(1L, c2.version());
+    }
+
+    @Test
+    @DisplayName("verifyAndParse: 伪造签名/过期 token -> BaseException(UNAUTHORIZED)")
+    void parseClaimsRejectsInvalid() {
+        String forged = token(1001L, "PLATFORM", 1) + "tampered";
+        BaseException ex = assertThrows(BaseException.class, () -> service.verifyAndParse(forged));
+        assertEquals(BaseCode.UNAUTHORIZED, ex.getCode());
+    }
+
+    @Test
+    @DisplayName("verifyAndParse: 无 version claim -> -1（版本闸会拒绝，不抛解析异常）")
+    void missingVersionDefaultsMinusOne() {
+        String t = Jwts.builder().subject("1001").claim("role", "CONSUMER")
+            .issuedAt(new Date()).expiration(new Date(System.currentTimeMillis() + 60000))
+            .signWith(KEY).compact();
+        assertFalse(service.versionMatches(1001L, service.verifyAndParse(t).version()));
+        assertEquals(-1L, service.versionOf(t));
+    }
+
+    @Test
+    @DisplayName("verifyAndParse: 非法 shopId claim -> null（不抛 500）")
+    void invalidShopIdClaim() {
+        String t = Jwts.builder().subject("1001").claim("version", 1).claim("shopId", "not-a-number")
+            .issuedAt(new Date()).expiration(new Date(System.currentTimeMillis() + 60000))
+            .signWith(KEY).compact();
+        assertNull(service.shopIdOf(t));
+        assertNull(service.verifyAndParse(t).shopId());
+    }
+
+    @Test
+    @DisplayName("generateTokenPair: PLATFORM 角色优先并写入 shopId claim")
+    void generatePairPicksPlatformRole() {
+        var consumer = new org.nearslot.auth.entity.UserRole();
+        consumer.setUserId(1001L);
+        consumer.setRole("CONSUMER");
+        var platform = new org.nearslot.auth.entity.UserRole();
+        platform.setUserId(1001L);
+        platform.setRole("PLATFORM");
+        platform.setShopId(9L);
+        when(userRoleMapper.selectList(any())).thenReturn(List.of(consumer, platform));
+
+        var pair = service.generateTokenPair(1001L, 3L);
+        var claims = service.verifyAndParse(pair.accessToken());
+
+        assertEquals("PLATFORM", claims.role());
+        assertEquals(9L, claims.shopId());
+        assertEquals(3L, claims.version());
+    }
+
+    @Test
+    @DisplayName("roleOf: 无 role claim 默认 CONSUMER；坏 token 也回落 CONSUMER（容错语义保留）")
+    void roleFallbacks() {
+        String noRole = Jwts.builder().subject("1001").claim("version", 1)
+            .issuedAt(new Date()).expiration(new Date(System.currentTimeMillis() + 60000))
+            .signWith(KEY).compact();
+        assertEquals("CONSUMER", service.roleOf(noRole));
+        assertEquals("CONSUMER", service.roleOf("bad-token"));
+    }
+
+    @Test
+    @DisplayName("parseUserId/versionOf: 非法 token -> UNAUTHORIZED（不向外抛 JJWT 异常）")
+    void invalidTokenMapsUnauthorized() {
+        assertEquals(BaseCode.UNAUTHORIZED,
+            assertThrows(BaseException.class, () -> service.parseUserId("bad-token")).getCode());
+        assertEquals(BaseCode.UNAUTHORIZED,
+            assertThrows(BaseException.class, () -> service.versionOf("bad-token")).getCode());
+    }
+
+    @Test
+    @DisplayName("bumpVersion: INCR 返回 null 时回落 1（Redis 异常语义）")
+    void bumpVersionNullFallback() {
+        when(valueOps.increment(anyString())).thenReturn(null);
+        assertEquals(1L, service.bumpVersion(1001L));
+    }
+
+    @Test
+    @DisplayName("refresh: version 键缺失时按 1 签发（不清空会话）")
+    void refreshMissingVersion() {
+        when(valueOps.get(anyString())).thenReturn("1001:rt", (String) null);
+        assertNotNull(service.refresh(1001L, "1001:rt"));
+    }
+
+    @Test
+    @DisplayName("jwtKeyFrom: 合法长度密钥可构造")
+    void jwtKeyFromAcceptsLongSecret() {
+        assertNotNull(service.jwtKeyFrom("0123456789abcdef0123456789abcdef"));
     }
 }

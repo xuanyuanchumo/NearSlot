@@ -71,6 +71,37 @@ class LoginServiceFlowTest {
     }
 
     @Test
+    @DisplayName("审计修复：成功登录不触发 IP/账号失败频控（同一出口 IP 多账号正常登录不被误伤）")
+    void successfulLoginsDoNotConsumeFailureBudget() {
+        UserPhone up = new UserPhone();
+        up.setUserId(1001L);
+        up.setPhone("13800138000");
+        when(phoneMapper.selectOne(any())).thenReturn(up);
+        when(userMapper.selectById(1001L)).thenReturn(user());
+        when(valueOps.get(anyString())).thenReturn(null, "3", null, "3");
+
+        // 连续 2 次成功登录（get 返回 0/3 均小于默认上限 5）
+        assertDoesNotThrow(() -> service.login(req("password"), "172.20.0.1"));
+        assertDoesNotThrow(() -> service.login(req("password"), "172.20.0.1"));
+        // 成功登录不做 INCR 频控键（仅 recordFailure 才自增）
+        verify(valueOps, never()).increment(contains("login:fail:ip"));
+    }
+
+    @Test
+    @DisplayName("审计修复：IP 窗口失败次数达上限 -> 登录前置拦截 RATE_LIMITED")
+    void ipBudgetExceededBlocksLogin() {
+        props.setMaxFailIp(3);
+        when(valueOps.get(eq(org.nearslot.framework.cache.RedisConstants.LOGIN_FAIL_IP + "10.0.0.9")))
+            .thenReturn("3");
+
+        BaseException ex = assertThrows(BaseException.class,
+            () -> service.login(req("password"), "10.0.0.9"));
+
+        assertEquals(BaseCode.RATE_LIMITED, ex.getCode());
+        verifyNoInteractions(phoneMapper);
+    }
+
+    @Test
     @DisplayName("全局限流触发 -> RATE_LIMITED")
     void globalRateLimit() {
         when(rateLimiter.tryAcquire("login")).thenReturn(false);

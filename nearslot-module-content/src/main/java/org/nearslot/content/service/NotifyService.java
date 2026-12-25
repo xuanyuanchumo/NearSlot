@@ -55,14 +55,16 @@ public class NotifyService {
         }
     }
 
-    /** 通知列表（本人，按 id 倒序）。 */
+    /** 通知列表（本人，按 id 倒序）。page/size 统一夹取，杜绝负数与超大 size 直拼 SQL。 */
     public List<Map<String, Object>> listMine(Long userId, long page, long size) {
-        long offset = Math.max(page - 1, 0) * size;
+        long safePage = page < 1 ? 1 : page;
+        long safeSize = size < 1 ? 20 : Math.min(size, 100);
+        long offset = (safePage - 1) * safeSize;
         List<UserNotification> rows = notificationMapper.selectList(
             new QueryWrapper<UserNotification>()
                 .eq("user_id", userId)
                 .orderByDesc("id")
-                .last("LIMIT " + size + " OFFSET " + offset));
+                .last("LIMIT " + safeSize + " OFFSET " + offset));
         return rows.stream().map(n -> {
             Map<String, Object> m = new java.util.LinkedHashMap<>();
             m.put("id", String.valueOf(n.getId()));

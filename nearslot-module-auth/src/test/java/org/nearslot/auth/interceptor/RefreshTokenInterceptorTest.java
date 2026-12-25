@@ -49,17 +49,20 @@ class RefreshTokenInterceptorTest {
     void versionMatched() throws Exception {
         var req = new MockHttpServletRequest();
         req.addHeader("authorization", "Bearer valid-token");
-        when(tokenService.parseUserId("valid-token")).thenReturn(1001L);
-        when(tokenService.versionOf("valid-token")).thenReturn(3L);
+        when(tokenService.verifyAndParse("valid-token"))
+            .thenReturn(new TokenService.AuthClaims(1001L, 3L, "MERCHANT", 1L));
         when(tokenService.versionMatches(1001L, 3L)).thenReturn(true);
-        when(tokenService.roleOf("valid-token")).thenReturn("MERCHANT");
-        when(tokenService.shopIdOf("valid-token")).thenReturn(1L);
 
         assertTrue(interceptor.preHandle(req, new MockHttpServletResponse(), new Object()));
 
         assertEquals(1001L, UserHolder.get());
         assertEquals("MERCHANT", UserHolder.role());
         assertEquals(1L, UserHolder.shopId());
+        // BL-PERF-01：一次验签解析全部声明，不再分 4 次解析 JWT
+        verify(tokenService, times(1)).verifyAndParse("valid-token");
+        verify(tokenService, never()).parseUserId(anyString());
+        verify(tokenService, never()).roleOf(anyString());
+        verify(tokenService, never()).shopIdOf(anyString());
     }
 
     @Test
@@ -67,8 +70,8 @@ class RefreshTokenInterceptorTest {
     void superseded() throws Exception {
         var req = new MockHttpServletRequest();
         req.addHeader("authorization", "Bearer old-token");
-        when(tokenService.parseUserId("old-token")).thenReturn(1001L);
-        when(tokenService.versionOf("old-token")).thenReturn(2L);
+        when(tokenService.verifyAndParse("old-token"))
+            .thenReturn(new TokenService.AuthClaims(1001L, 2L, "CONSUMER", null));
         when(tokenService.versionMatches(1001L, 2L)).thenReturn(false);
 
         assertTrue(interceptor.preHandle(req, new MockHttpServletResponse(), new Object()));
@@ -82,7 +85,7 @@ class RefreshTokenInterceptorTest {
     void invalidToken() throws Exception {
         var req = new MockHttpServletRequest();
         req.addHeader("authorization", "Bearer bad-token");
-        when(tokenService.parseUserId("bad-token"))
+        when(tokenService.verifyAndParse("bad-token"))
             .thenThrow(new org.nearslot.common.exception.BaseException(
                 org.nearslot.common.enums.BaseCode.UNAUTHORIZED));
         var resp = new MockHttpServletResponse();
@@ -98,7 +101,8 @@ class RefreshTokenInterceptorTest {
     void expiredTokenMarksTokenExpired() throws Exception {
         var req = new MockHttpServletRequest();
         req.addHeader("authorization", "Bearer expired-token");
-        when(tokenService.parseUserId("expired-token"))
+        // BL-PERF-01：拦截器改用 verifyAndParse 一次验签；过期语义由 TOKEN_EXPIRED 保留
+        when(tokenService.verifyAndParse("expired-token"))
             .thenThrow(new org.nearslot.common.exception.BaseException(
                 org.nearslot.common.enums.BaseCode.TOKEN_EXPIRED));
 
@@ -122,11 +126,11 @@ class RefreshTokenInterceptorTest {
     void rawTokenAccepted() throws Exception {
         var req = new MockHttpServletRequest();
         req.addHeader("authorization", "raw-token");
-        when(tokenService.parseUserId("raw-token")).thenReturn(1001L);
-        when(tokenService.versionOf("raw-token")).thenReturn(1L);
+        when(tokenService.verifyAndParse("raw-token"))
+            .thenReturn(new TokenService.AuthClaims(1001L, 1L, "CONSUMER", null));
         when(tokenService.versionMatches(1001L, 1L)).thenReturn(true);
 
         assertTrue(interceptor.preHandle(req, new MockHttpServletResponse(), new Object()));
-        verify(tokenService).parseUserId("raw-token");
+        verify(tokenService).verifyAndParse("raw-token");
     }
 }

@@ -49,19 +49,13 @@ public class ShopService {
      * 相比"假定版本"，能力探测能让同一份产物跑在本地与生产两套 Redis 上。
      */
     private static final DefaultRedisScript<List> GEO_SEARCH = buildGeoScript(
-        "local r = redis.call('GEOSEARCH', KEYS[1], 'FROMLONLAT', ARGV[1], ARGV[2], "
-      + "'BYRADIUS', ARGV[3], 'km', 'ASC', 'COUNT', ARGV[4]) "
-      + "local out = {} "
-      + "for i = 1, #r, 2 do out[#out + 1] = r[i] end "
-      + "return out");
+        "return redis.call('GEOSEARCH', KEYS[1], 'FROMLONLAT', ARGV[1], ARGV[2], "
+      + "'BYRADIUS', ARGV[3], 'km', 'ASC', 'COUNT', ARGV[4])");
 
     /** 旧版 Redis（<6.2）回退脚本。 */
     private static final DefaultRedisScript<List> GEO_RADIUS = buildGeoScript(
-        "local r = redis.call('GEORADIUS', KEYS[1], ARGV[1], ARGV[2], ARGV[3], 'km', "
-      + "'WITHDIST', 'ASC', 'COUNT', ARGV[4]) "
-      + "local out = {} "
-      + "for i = 1, #r do out[#out + 1] = r[i][1] end "
-      + "return out");
+        "return redis.call('GEORADIUS', KEYS[1], ARGV[1], ARGV[2], ARGV[3], 'km', "
+      + "'WITHDIST', 'ASC', 'COUNT', ARGV[4])");
 
     /** 服务端是否支持 GEOSEARCH（>=6.2）；null = 尚未探测。 */
     private volatile Boolean supportsGeoSearch;
@@ -173,21 +167,53 @@ public class ShopService {
             String.valueOf(x), String.valueOf(y), String.valueOf(km),
             String.valueOf(props.getNearbyMaxResults()));
         if (members == null || members.isEmpty()) return List.of();
-        List<Shop> shops = new ArrayList<>();
+        // BL-PERF-01：原实现逐个 selectById 回源（N+1 DB 往返，且绕过三防缓存）。
+        // 改为 CacheManager.getAll 批量读穿：L1 命中零网络，L2 一次 multiGet，
+        // 仍未命中的 key 一次 selectBatchIds 批量回源；结果按 GEO 距离顺序输出。
+        List<Long> ids = new ArrayList<>(members.size());
         for (Object m : members) {
             try {
-                Shop s = shopMapper.selectById(Long.valueOf(String.valueOf(m)));
-                if (s != null) shops.add(s);
+                ids.add(Long.valueOf(String.valueOf(m)));
             } catch (NumberFormatException ignored) {
                 // 忽略异常 member
             }
         }
-        return shops.stream().filter(Objects::nonNull).toList();
+        if (ids.isEmpty()) return List.of();
+        List<String> cacheKeys = ids.stream().map(id -> RedisConstants.CACHE_SHOP + id).toList();
+        java.util.Map<String, Shop> loaded = cacheManager.getAll(cacheKeys, Shop.class, missing -> {
+            List<Long> missingIds = new ArrayList<>(missing.size());
+            for (String key : missing) {
+                missingIds.add(Long.valueOf(key.substring(RedisConstants.CACHE_SHOP.length())));
+            }
+            List<Shop> rows = shopMapper.selectBatchIds(missingIds);
+            java.util.Map<String, Shop> out = new java.util.HashMap<>();
+            if (rows != null) {
+                for (Shop s : rows) {
+                    if (s != null && s.getId() != null) out.put(RedisConstants.CACHE_SHOP + s.getId(), s);
+                }
+            }
+            return out;
+        }, 30 * 60);
+        List<Shop> shops = new ArrayList<>(ids.size());
+        for (Long id : ids) {
+            Shop s = loaded.get(RedisConstants.CACHE_SHOP + id);
+            if (s != null) shops.add(s);
+        }
+        return shops;
     }
 
     /** 发布时段时同步 GEO（幂等）。 */
     public void addGeo(Long shopId, double x, double y) {
         redis.opsForGeo().add(GEO_KEY,
             new org.springframework.data.geo.Point(x, y), String.valueOf(shopId));
+    }
+
+    /**
+     * 移除 GEO 索引（BL-PERF-01 附带闭环：删除店铺时清理成员，避免 nearby 检索到已删除店铺）。
+     * 原实现 deleteShop 只删 DB + 广播缓存失效，GEO 集合里残留成员。
+     */
+    public void removeGeo(Long shopId) {
+        if (shopId == null) return;
+        redis.opsForGeo().remove(GEO_KEY, String.valueOf(shopId));
     }
 }

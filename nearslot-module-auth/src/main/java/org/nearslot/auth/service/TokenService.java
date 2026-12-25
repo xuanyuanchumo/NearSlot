@@ -17,6 +17,7 @@ import java.util.Date;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 
 /**
  * 双 Token + 版本号（ADR-002，PickNear 全套）。
@@ -96,22 +97,17 @@ public class TokenService {
 
     /** 从 AT 取角色 claim。 */
     public String roleOf(String token) {
-        try {
-            Object v = Jwts.parser().verifyWith(jwtKey).build()
-                .parseSignedClaims(token).getPayload().get("role");
-            return v == null ? "CONSUMER" : String.valueOf(v);
-        } catch (RuntimeException e) {
-            return "CONSUMER";
-        }
+        Object v = claimOrNull(token, p -> p.get("role"));
+        return v == null ? "CONSUMER" : String.valueOf(v);
     }
 
     /** 从 AT 取归属店铺 claim；无则 null。 */
     public Long shopIdOf(String token) {
+        Object v = claimOrNull(token, p -> p.get("shopId"));
+        if (v == null) return null;
         try {
-            Object v = Jwts.parser().verifyWith(jwtKey).build()
-                .parseSignedClaims(token).getPayload().get("shopId");
-            return v == null ? null : Long.valueOf(String.valueOf(v));
-        } catch (RuntimeException e) {
+            return Long.valueOf(String.valueOf(v));
+        } catch (NumberFormatException e) {
             return null;
         }
     }
@@ -119,13 +115,10 @@ public class TokenService {
     /** 校验 AT 的 JWT 合法性（版本校验由拦截器读 Redis 完成）。 */
     public Long parseUserId(String token) {
         try {
-            String sub = Jwts.parser().verifyWith(jwtKey).build()
-                .parseSignedClaims(token).getPayload().getSubject();
-            return Long.valueOf(sub);
-        } catch (io.jsonwebtoken.ExpiredJwtException e) {
-            // BL-FE-05：区分「AT 过期」与「其它非法凭证」——过期是可被 RT 静默续期的，
-            // 前端据此走刷新而不是直接登出。此前一律 40101/no-session，导致刷新分支不可达。
-            throw new BaseException(BaseCode.TOKEN_EXPIRED);
+            return verifyAndParse(token).userId();
+        } catch (BaseException e) {
+            // BL-FE-05：保留过期区分（verifyAndParse 已把 ExpiredJwtException 映射为 TOKEN_EXPIRED）
+            throw e;
         } catch (RuntimeException e) {
             throw new BaseException(BaseCode.UNAUTHORIZED);
         }
@@ -134,13 +127,57 @@ public class TokenService {
     /** 从 AT 中提取 version claim（用于版本一致性校验）。 */
     public long versionOf(String token) {
         try {
-            Object v = Jwts.parser().verifyWith(jwtKey).build()
-                .parseSignedClaims(token).getPayload().get("version");
-            return v == null ? -1L : Long.parseLong(String.valueOf(v));
+            return verifyAndParse(token).version();
         } catch (RuntimeException e) {
             throw new BaseException(BaseCode.UNAUTHORIZED);
         }
     }
+
+    /**
+     * 一次性解析并验签 AT 的全部身份声明（BL-PERF-01）。
+     *
+     * <p>原实现每个请求在拦截器里依次调用 parseUserId/versionOf/roleOf/shopIdOf，
+     * 每次都是一次完整的 HMAC 验签 + JSON 反序列化（4 倍 CPU）。现解析一次得到
+     * {@link AuthClaims}，拦截器直接取字段；原单值方法保留并复用同一解析逻辑，语义不变。
+     */
+    public AuthClaims verifyAndParse(String token) {
+        try {
+            io.jsonwebtoken.Claims p = Jwts.parser().verifyWith(jwtKey).build()
+                .parseSignedClaims(token).getPayload();
+            Long userId = Long.valueOf(p.getSubject());
+            long version = p.get("version") == null ? -1L : Long.parseLong(String.valueOf(p.get("version")));
+            Object role = p.get("role");
+            Object shopId = p.get("shopId");
+            Long shop = null;
+            if (shopId != null) {
+                try {
+                    shop = Long.valueOf(String.valueOf(shopId));
+                } catch (NumberFormatException ignored) {
+                    // 非法 shopId claim 按无归属处理（与原 shopIdOf 的容错一致）
+                }
+            }
+            return new AuthClaims(userId, version, role == null ? "CONSUMER" : String.valueOf(role), shop);
+        } catch (io.jsonwebtoken.ExpiredJwtException e) {
+            // BL-FE-05：AT 过期与其它非法凭证必须区分——过期可由 RT 静默续期，前端据此刷新。
+            throw new BaseException(BaseCode.TOKEN_EXPIRED);
+        } catch (RuntimeException e) {
+            // 签名非法/结构损坏统一映射 UNAUTHORIZED（与 parseUserId/versionOf 契约一致）
+            throw new BaseException(BaseCode.UNAUTHORIZED);
+        }
+    }
+
+    /** 单次验签解析单个 claim（供 roleOf/shopIdOf 复用，避免重复代码）。 */
+    private Object claimOrNull(String token, Function<io.jsonwebtoken.Claims, Object> extractor) {
+        try {
+            return extractor.apply(Jwts.parser().verifyWith(jwtKey).build()
+                .parseSignedClaims(token).getPayload());
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** 验签后的 AT 身份声明（不可变值对象）。 */
+    public record AuthClaims(Long userId, long version, String role, Long shopId) {}
 
     /** 版本一致性（Caffeine 快拒由拦截器加，此处为 Redis 终校验）。 */
     public boolean versionMatches(Long userId, long version) {

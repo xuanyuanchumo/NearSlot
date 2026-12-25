@@ -182,14 +182,20 @@ function normalizeEvent(frame: RawSseFrame): AgentEvent | null {
         retryable: record.retryable === true,
       };
     case "confirm":
-      // 后端契约：{type, confirmId, tool, reason, ttlSeconds}（BL-AI-02 对齐；
-      // 旧字段 confirmToken 保留兼容）
+      // 后端契约（AgentController + SseEvent.confirm）：
+      //   {type, confirmId, tool, reason, ttlSeconds}；旧字段 confirmToken/summary 保留兼容。
+      // ttlSeconds 透传给确认卡展示有效期倒计时（此前丢弃该字段）。
       return {
         type: "confirm",
         confirmId: String(record.confirmId ?? record.confirmToken ?? ""),
         tool: String(record.tool ?? ""),
-        reason: typeof record.reason === "string" ? record.reason : undefined,
+        reason: typeof record.reason === "string"
+          ? record.reason
+          : typeof record.summary === "string"
+            ? record.summary
+            : undefined,
         arguments: (record.arguments as Record<string, unknown>) ?? {},
+        ttlSeconds: typeof record.ttlSeconds === "number" ? record.ttlSeconds : undefined,
       };
     case "text":
       return { type: "text", text: String(record.text ?? record.data ?? "") };
