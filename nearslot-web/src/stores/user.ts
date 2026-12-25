@@ -14,6 +14,7 @@ import type { UserLevel } from "@/types/api";
 export interface UserProfile {
   userId?: string;
   level?: UserLevel;
+  role?: string;
 }
 
 export const useUserStore = defineStore(
@@ -25,13 +26,16 @@ export const useUserStore = defineStore(
     const userId = ref("");
     /** 会员等级 0-3 */
     const level = ref<UserLevel>(0);
+    /** 角色（来自 JWT payload，仅供前端导航显隐，服务端仍以签名声明为准） */
+    const role = ref("");
 
-    /** 写入 AT（携带 profile 时同步 userId / level） */
+    /** 写入 AT（携带 profile 时同步 userId / level / role） */
     function setToken(token: string, profile?: UserProfile): void {
       const normalized = (token ?? "").trim();
       accessToken.value = normalized;
       if (profile?.userId !== undefined) userId.value = profile.userId;
       if (profile?.level !== undefined) level.value = profile.level;
+      if (profile?.role !== undefined) role.value = profile.role;
     }
 
     /** 登录成功后写入会话 */
@@ -44,9 +48,10 @@ export const useUserStore = defineStore(
       accessToken.value = "";
       userId.value = "";
       level.value = 0;
+      role.value = "";
     }
 
-    return { accessToken, userId, level, setToken, login, logout };
+    return { accessToken, userId, level, role, setToken, login, logout };
   },
   {
     // store key 固定为 nearslot-user
@@ -54,7 +59,7 @@ export const useUserStore = defineStore(
       key: "nearslot-user",
       storage: localStorage,
       // 白名单持久化：显式列出三项，任何新增字段默认不落盘（RT 绝不在其中）
-      pick: ["accessToken", "userId", "level"],
+      pick: ["accessToken", "userId", "level", "role"],
     },
   },
 );

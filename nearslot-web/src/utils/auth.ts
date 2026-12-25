@@ -26,6 +26,30 @@ export function getLevel(): UserLevel {
   return useUserStore(pinia).level;
 }
 
+/** 仅解析 JWT payload 的 role，不做签名校验（签名由服务端强校验，前端仅用于菜单显隐） */
+function getRoleFromJwt(token: string): string {
+  const parts = token.split(".");
+  if (parts.length < 2) return "";
+  try {
+    const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const pad = base64.length % 4 === 0 ? "" : "=".repeat(4 - (base64.length % 4));
+    const payload = JSON.parse(atob(base64 + pad)) as { role?: unknown };
+    return typeof payload.role === "string" ? payload.role : "";
+  } catch {
+    return "";
+  }
+}
+
+export function getRole(): string {
+  const store = useUserStore(pinia);
+  if (store.role) return store.role;
+  return getRoleFromJwt(store.accessToken);
+}
+
+export function isPlatform(): boolean {
+  return getRole() === "PLATFORM";
+}
+
 /** 是否已登录（AT 非空即视为已登录，服务端仍会二次校验） */
 export function isLoggedIn(): boolean {
   return getAccessToken().trim().length > 0;
@@ -34,9 +58,12 @@ export function isLoggedIn(): boolean {
 /** 写入会话（刷新成功后同步 userId / level） */
 export function applyAuthSession(
   accessToken: string,
-  profile?: { userId?: string; level?: UserLevel },
+  profile?: { userId?: string; level?: UserLevel; role?: string },
 ): void {
-  useUserStore(pinia).setToken(accessToken, profile);
+  useUserStore(pinia).setToken(accessToken, {
+    ...profile,
+    role: profile?.role ?? getRoleFromJwt(accessToken),
+  });
 }
 
 /** 清空会话（AT / userId / level 全清；RT 由后端 Cookie 失效控制） */
