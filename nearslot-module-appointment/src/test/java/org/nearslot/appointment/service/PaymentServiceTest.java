@@ -3,7 +3,10 @@ package org.nearslot.appointment.service;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.nearslot.appointment.config.AppointmentProperties;
 import org.nearslot.appointment.entity.AppointmentOrder;
+import org.nearslot.common.api.PointAccountQuery;
+import org.nearslot.common.api.UserLevelUpdater;
 import org.nearslot.appointment.entity.TimeSlot;
 import org.nearslot.appointment.mapper.AppointmentOrderMapper;
 import org.nearslot.appointment.mapper.TimeSlotMapper;
@@ -39,6 +42,8 @@ class PaymentServiceTest {
     private TechRankService techRankService;
     private PrepareReminderService prepareReminderService;
     private VoucherService voucherService;
+    private PointAccountQuery pointAccountQuery;
+    private UserLevelUpdater userLevelUpdater;
     private PaymentConfirmTx confirmTx;
 
     @BeforeEach
@@ -58,8 +63,11 @@ class PaymentServiceTest {
         prepareReminderService = mock(PrepareReminderService.class);
         // 核销码服务（FR-6.1）：支付成功即签发，测试里用 mock 聚焦支付状态机
         voucherService = mock(VoucherService.class);
+        pointAccountQuery = mock(PointAccountQuery.class);
+        userLevelUpdater = mock(UserLevelUpdater.class);
         confirmTx = new PaymentConfirmTx(orderMapper, slotMapper, reconcileService,
-            techRankService, prepareReminderService, voucherService);
+            techRankService, prepareReminderService, voucherService,
+            pointAccountQuery, userLevelUpdater, new AppointmentProperties());
         paymentService = new PaymentService(orderMapper, reconcileService, lockTemplate, confirmTx);
     }
 

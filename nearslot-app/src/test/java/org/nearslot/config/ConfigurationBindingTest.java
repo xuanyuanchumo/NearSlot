@@ -35,13 +35,17 @@ class ConfigurationBindingTest {
                 "nearslot.content.big-v-threshold=2000",
                 "nearslot.content.max-big-v-merge=30",
                 "nearslot.content.sign-base-points=3",
-                "nearslot.content.voucher-code-alphabet=ABCDEF")
+                "nearslot.content.voucher-code-alphabet=ABCDEF",
+                "nearslot.content.order-points-per-cent=50",
+                "nearslot.content.order-points-max=500")
             .run(ctx -> {
                 ContentProperties p = ctx.getBean(ContentProperties.class);
                 assertEquals(2000, p.getBigVThreshold());
                 assertEquals(30, p.getMaxBigVMerge());
                 assertEquals(3, p.getSignBasePoints());
                 assertEquals("ABCDEF", p.getVoucherCodeAlphabet());
+                assertEquals(50, p.getOrderPointsPerCent());
+                assertEquals(500, p.getOrderPointsMax());
             });
     }
 

@@ -61,4 +61,10 @@ public class AppointmentProperties {
 
     /** 技师日榜 TTL（天）—— hmdp-plus 实证 Top 榜取 90 天。 */
     private long techRankTtlDays = 90L;
+
+    /** 每消费多少分（cent）赠送 1 积分；0 = 关闭消费积分（FR-9.2 / ADR-029）。 */
+    private int orderPointsPerCent = 100;
+
+    /** 单笔订单消费积分上限（防超大额单刷分）。 */
+    private int orderPointsMax = 1000;
 }

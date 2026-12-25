@@ -6,6 +6,7 @@ import org.nearslot.appointment.config.AppointmentProperties;
 import org.nearslot.appointment.entity.AppointmentOrder;
 import org.nearslot.appointment.entity.TimeSlot;
 import org.nearslot.appointment.mapper.AppointmentOrderMapper;
+import org.nearslot.common.api.ServiceItemPriceQuery;
 import org.nearslot.common.enums.OrderStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
@@ -26,6 +27,8 @@ public class HoldPersistence {
 
     private final AppointmentOrderMapper orderMapper;
     private final AppointmentProperties props;
+    /** 服务项价格契约（C-ARCH-01：appointment 不直接依赖 shop 模块） */
+    private final ServiceItemPriceQuery priceQuery;
 
     @Transactional(rollbackFor = Exception.class)
     public void persistHold(Long userId, TimeSlot slot, Long orderId) {
@@ -37,7 +40,10 @@ public class HoldPersistence {
         o.setServiceStaffId(slot.getServiceStaffId());
         o.setFulfillmentMode("DOOR_TO_DOOR");
         o.setStatus(OrderStatus.PENDING.getCode());
-        o.setAmountCent(0);
+        // 下单时按服务项价格快照订单金额（分），供支付对账、消费送积分与会员等级累计使用。
+        // 未关联服务项或价格为 0 时保持 0（向后兼容历史时段）。
+        int priceCent = priceQuery.priceCentOf(slot.getServiceItemId());
+        o.setAmountCent(Math.max(priceCent, 0));
         o.setHoldExpiresAt(LocalDateTime.now().plusMinutes(props.getHoldMinutes()));
         orderMapper.insert(o);
         log.debug("Hold 落单完成 orderId={} userId={}", orderId, userId);

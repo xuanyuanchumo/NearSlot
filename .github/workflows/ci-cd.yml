@@ -23,6 +23,11 @@ permissions:
   contents: read
   pull-requests: read
 
+# git-dev-kb [kb:ci/actions-permissions]：防同 ref 重复运行占用配额
+concurrency:
+  group: nearslot-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   MYSQL_HOST: 127.0.0.1
   MYSQL_PORT: "43306"
@@ -40,10 +45,11 @@ env:
 jobs:
   fake-gate-guard:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-        with: { fetch-depth: 0 }
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with: { python-version: '3.11' }
       - name: 安装 PyYAML（C8 解析 YAML 需要）
         run: pip install pyyaml
@@ -51,12 +57,11 @@ jobs:
         run: python scripts/docs/check_docs.py . --config-only
       - name: C7 ADR 引用一致性门禁（用 checkout 的 decisions.md 镜像校验）
         run: |
-          # 文档仓私有且不在代码仓内：CI 无法拿到 decisions.md 全文，
-          # 退而求其次校验「引用集合 ⊆ 历史上出现过的 ADR 编号集合」——
-          # 该集合由 docs 仓 pre-push 时生成的镜像文件提供；镜像缺失则提示维护义务。
+          # 文档仓私有且不在代码仓内：CI 校验「引用集合 ⊆ 已定义 ADR 编号集合」——
+          # 该集合由 docs 仓 pre-push 时生成的镜像文件提供；镜像缺失即失败（禁止 fail-open）。
           if [ ! -f scripts/docs/adr-ids.txt ]; then
-            echo "::warning::scripts/docs/adr-ids.txt 缺失，跳过 C7（请在 docs 仓运行 scripts/docs/export_adr_ids.py 重新生成）"
-            exit 0
+            echo "::error::scripts/docs/adr-ids.txt 缺失，C7 无法执行（请在 docs 仓运行 export_adr_ids.py 后同批提交）"
+            exit 1
           fi
           python3 - <<'PY'
           import re, sys
@@ -92,9 +97,11 @@ jobs:
 
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with: { persist-credentials: false }
+      - uses: actions/setup-java@8df1039502a15bceb9433410b1a100fbe190c53b # v4.6.0
         with: { distribution: temurin, java-version: '21', cache: maven }
       - name: 源码完整性门禁（防 .gitignore 误伤 Java 包路径）
         run: |
@@ -103,8 +110,11 @@ jobs:
             echo "::error::以下源码被 .gitignore 忽略，CI/他人无法编译："; echo "$ignored"; exit 1
           fi
           echo "源码完整性 OK：src 下没有 .java 被忽略"
-      - name: 编译 + 单测（排除 integration 标签）
-        run: mvn -B compile test -DexcludedGroups=integration
+      - name: 密钥扫描（C-SEC-01）
+        run: bash scripts/security/scan_secrets.sh
+      # AGENTS.md §3：构建必须 clean，避免陈旧 class 骗过门禁
+      - name: clean 编译 + 单测（排除 integration 标签）
+        run: mvn -B clean test -DexcludedGroups=integration
       - name: 覆盖率门槛（G4：行覆盖 >= 80%）
         run: |
           python3 - <<'PY'
@@ -126,12 +136,14 @@ jobs:
         run: python3 scripts/dev/check_freshness.py --quiet
       - name: 迁移双轨一致性门禁（BL-DB-01 收尾：V 迁移与存档防漂移）
         run: bash scripts/dev/check_migration_parity.sh
-      - name: 前端测试（BL-FE-04：vitest 组件+utils，防前端回归）
+      - name: 前端测试与类型检查（BL-FE-04：vitest + vue-tsc + vp build）
         run: |
           cd nearslot-web
           corepack enable pnpm >/dev/null 2>&1 || npm i -g pnpm >/dev/null
           pnpm install --frozen-lockfile
           npm run test
+          npm run type-check
+          npm run build
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: jacoco-reports, path: '*/target/site/jacoco/', retention-days: 7 }
@@ -139,6 +151,7 @@ jobs:
   contract:
     needs: [build]
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     services:
       mysql:
         image: mysql:8.0
@@ -155,8 +168,8 @@ jobs:
           --health-cmd "rabbitmq-diagnostics -q ping"
           --health-interval 15s --health-timeout 10s --health-retries 20
     steps:
-      - uses: actions/checkout@v4
-        with: { fetch-depth: 0 }
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with: { fetch-depth: 0, persist-credentials: false }
       - name: 启动 Redis（带密码）
         run: |
           docker run -d --name ci-redis -p 46379:6379 redis:7-alpine redis-server --requirepass "$REDIS_PASSWORD"
@@ -164,16 +177,16 @@ jobs:
             if docker exec ci-redis redis-cli -a "$REDIS_PASSWORD" ping 2>/dev/null | grep -q PONG; then echo redis-ready; break; fi
             sleep 1
           done
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@8df1039502a15bceb9433410b1a100fbe190c53b # v4.6.0
         with: { distribution: temurin, java-version: '21', cache: maven }
-      - name: 初始化数据库
+      - name: 初始化数据库（ADR-036：客户端显式 utf8mb4）
         run: |
           for f in $(find sql -maxdepth 1 -name '*.sql' | sort); do
-            echo "apply $f"; mysql -h127.0.0.1 -P43306 -uroot -pci-root-pass < "$f"
+            echo "apply $f"; mysql --default-character-set=utf8mb4 -h127.0.0.1 -P43306 -uroot -pci-root-pass < "$f"
           done
       - name: 启动应用生成 OpenAPI
         run: |
-          mvn -B -q -DskipTests package
+          mvn -B -q clean package -DskipTests
           java -jar nearslot-app/target/nearslot-app-*.jar --spring.profiles.active=verify > /tmp/app.log 2>&1 &
           timeout 180 bash -c 'until curl -sf http://localhost:8081/v3/api-docs -o /tmp/openapi.json; do sleep 2; done' || true
           if [ ! -s /tmp/openapi.json ]; then echo "::error::应用未启动"; tail -50 /tmp/app.log; exit 1; fi
@@ -247,6 +260,7 @@ jobs:
     needs: build
     if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     services:
       mysql:
         image: mysql:8.0
@@ -263,7 +277,8 @@ jobs:
           --health-cmd "rabbitmq-diagnostics -q ping"
           --health-interval 15s --health-timeout 10s --health-retries 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with: { persist-credentials: false }
       - name: 启动 Redis（带密码）
         run: |
           docker run -d --name ci-redis -p 46379:6379 redis:7-alpine redis-server --requirepass "$REDIS_PASSWORD"
@@ -271,12 +286,12 @@ jobs:
             if docker exec ci-redis redis-cli -a "$REDIS_PASSWORD" ping 2>/dev/null | grep -q PONG; then echo redis-ready; break; fi
             sleep 1
           done
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@8df1039502a15bceb9433410b1a100fbe190c53b # v4.6.0
         with: { distribution: temurin, java-version: '21', cache: maven }
-      - name: 初始化数据库
+      - name: 初始化数据库（ADR-036：客户端显式 utf8mb4）
         run: |
           for f in $(find sql -maxdepth 1 -name '*.sql' | sort); do
-            echo "apply $f"; mysql -h127.0.0.1 -P43306 -uroot -pci-root-pass < "$f"
+            echo "apply $f"; mysql --default-character-set=utf8mb4 -h127.0.0.1 -P43306 -uroot -pci-root-pass < "$f"
           done
       - name: 集成测试（真实中间件）
         run: |
@@ -294,16 +309,29 @@ jobs:
           fi
 
   build-image:
-    needs: [build]
+    needs: [build, fake-gate-guard]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - run: echo "镜像构建占位（BL-DEP-01）"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with: { persist-credentials: false }
+      - name: 真实构建生产镜像并验证非 root 与启动入口（BL-DEP-01）
+        run: |
+          docker build -t nearslot-app:ci .
+          docker image inspect nearslot-app:ci --format 'IMAGE_USER={{.Config.User}} EXPOSED={{json .Config.ExposedPorts}}'
+          test "$(docker image inspect nearslot-app:ci --format '{{.Config.User}}')" = "appuser"
 
   notify:
-    needs: [build, contract]
+    needs: [build, contract, fake-gate-guard]
     if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - run: echo "webhook 通知占位（未配置则跳过）"
+      - name: 汇总 CI 结果（任一必需 job 失败即失败，禁止假成功）
+        run: |
+          echo "build=${{ needs.build.result }} contract=${{ needs.contract.result }} fake-gate-guard=${{ needs.fake-gate-guard.result }}"
+          if [ "${{ needs.build.result }}" != "success" ] || [ "${{ needs.contract.result }}" != "success" ] || [ "${{ needs.fake-gate-guard.result }}" != "success" ]; then
+            echo "::error::CI 存在失败项"; exit 1
+          fi
+          echo "webhook 通知占位（未配置则跳过）"
