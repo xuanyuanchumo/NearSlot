@@ -7,6 +7,10 @@ services:
       MYSQL_USER: ${MYSQL_USER:?请设置 MYSQL_USER}
       MYSQL_PASSWORD: ${MYSQL_PASSWORD:?请设置 MYSQL_PASSWORD}
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?请设置 MYSQL_ROOT_PASSWORD}
+      TZ: Asia/Shanghai
+      # ADR-036：显式 utf8mb4 客户端 locale，防导入脚本双重编码
+      LANG: C.UTF-8
+      LC_ALL: C.UTF-8
     ports: ["43306:3306"]
     mem_limit: 1g
     healthcheck:
@@ -39,7 +43,11 @@ services:
     networks: [nearslot-net]
   nearslot-app:
     image: nearslot-app:local
-    build: .
+    # Dockerfile.local 直接使用 clean 构建的 jar 并以 verify profile 监听 8081，
+    # 与下面的 healthcheck/端口一致；生产多阶段镜像由 CI 用 Dockerfile 构建（8082/prod）。
+    build:
+      context: .
+      dockerfile: Dockerfile.local
     env_file: .env
     # BL-DEP-01：容器内 localhost 指容器自身 —— 必须覆盖为 compose 服务名；
     # （.env 的 host 值为 jar 直跑形态，此处显式覆盖而非改 .env，两种形态互不干扰）

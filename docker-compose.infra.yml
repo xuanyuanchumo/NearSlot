@@ -14,6 +14,9 @@ services:
       MYSQL_PASSWORD: ${MYSQL_PASSWORD:?请设置 MYSQL_PASSWORD}
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?请设置 MYSQL_ROOT_PASSWORD}
       TZ: Asia/Shanghai
+      # ADR-036：mysql:8.0 默认 POSIX locale 会让客户端回落 latin1，导入 UTF-8 脚本造成双重编码
+      LANG: C.UTF-8
+      LC_ALL: C.UTF-8
     ports: ["43306:3306"]
     volumes:
       - nearslot-mysql-data:/var/lib/mysql

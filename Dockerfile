@@ -9,9 +9,10 @@ COPY nearslot-module-auth/pom.xml nearslot-module-auth/
 COPY nearslot-module-shop/pom.xml nearslot-module-shop/
 COPY nearslot-module-appointment/pom.xml nearslot-module-appointment/
 COPY nearslot-module-order/pom.xml nearslot-module-order/
+COPY nearslot-module-content/pom.xml nearslot-module-content/
 COPY nearslot-module-agent/pom.xml nearslot-module-agent/
 COPY nearslot-app/pom.xml nearslot-app/
-RUN mvn -B -q dependency:go-offline -DskipTests || true
+RUN mvn -B -q dependency:go-offline -DskipTests
 
 COPY . .
 RUN mvn -B -q clean package -DskipTests \
