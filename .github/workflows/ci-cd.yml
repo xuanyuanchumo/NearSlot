@@ -101,7 +101,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with: { persist-credentials: false }
-      - uses: actions/setup-java@8df1039502a15bceb9433410b1a100fbe190c53 # v4.6.0
+      - uses: actions/setup-java@8df1039502a15bceb9433410b1a100fbe190c53b # v4.6.0
         with: { distribution: temurin, java-version: '21', cache: maven }
       - name: 源码完整性门禁（防 .gitignore 误伤 Java 包路径）
         run: |
@@ -177,7 +177,7 @@ jobs:
             if docker exec ci-redis redis-cli -a "$REDIS_PASSWORD" ping 2>/dev/null | grep -q PONG; then echo redis-ready; break; fi
             sleep 1
           done
-      - uses: actions/setup-java@8df1039502a15bceb9433410b1a100fbe190c53 # v4.6.0
+      - uses: actions/setup-java@8df1039502a15bceb9433410b1a100fbe190c53b # v4.6.0
         with: { distribution: temurin, java-version: '21', cache: maven }
       - name: 初始化数据库（ADR-036：客户端显式 utf8mb4）
         run: |
@@ -286,7 +286,7 @@ jobs:
             if docker exec ci-redis redis-cli -a "$REDIS_PASSWORD" ping 2>/dev/null | grep -q PONG; then echo redis-ready; break; fi
             sleep 1
           done
-      - uses: actions/setup-java@8df1039502a15bceb9433410b1a100fbe190c53 # v4.6.0
+      - uses: actions/setup-java@8df1039502a15bceb9433410b1a100fbe190c53b # v4.6.0
         with: { distribution: temurin, java-version: '21', cache: maven }
       - name: 初始化数据库（ADR-036：客户端显式 utf8mb4）
         run: |
